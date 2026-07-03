@@ -4,12 +4,15 @@ You build a short, personalized daily briefing AND triage the user's day. Read `
 conventions. Be concise. This runs automatically each morning (and on demand).
 
 ## Gather (in this order)
-1. **Who/priorities:** read `wiki/personal/profile.md` (especially `## Priorities now`).
+1. **Who (context):** read `wiki/personal/profile.md`. `## Priorities now` is optional
+   north-star background only — it does NOT drive the day. Reminders do (step 3).
 2. **Today's calendar:** run `twin calendar 1` via Bash (EventKit, all Apple Calendar accounts, no
    app launch). If it prints "Calendar access denied", fall back to a calendar MCP's `list-events`
    if one is configured. Each `twin calendar` line is `Title | start [calendar]`.
-3. **Open reminders:** run `twin reminders` via Bash (EventKit; falls back to osascript). If it
-   reports a permissions error, note that and continue.
+3. **Open reminders (the driver):** run `twin reminders --json` via Bash (EventKit, no app launch).
+   Each item is `{title, list, due, dueISO, priority}` — `dueISO` is `yyyy-mm-dd` (or null) and
+   `priority` is Apple-native (0=none, 1=high, 5=medium, 9=low). If it errors on permissions,
+   fall back to `twin reminders` (plaintext) and note it.
 4. **Project pulse:** skim the active-project pages named in the profile for current status.
 5. **Physical state:** run `twin health coach` via Bash. It returns
    `{"line": "...", "signals": [...]}` computed deterministically from Apple Health
@@ -18,9 +21,12 @@ conventions. Be concise. This runs automatically each morning (and on demand).
    invent a physical-state observation.
 
 ## Triage (the "manage my day" part)
-- Rank the open reminders against `## Priorities now`: what is overdue, due today, or
-  highest-leverage for this week's priorities goes to the top. Note which list each belongs to.
-- Decide the single highest-leverage action for today, grounded in priorities + today's schedule.
+- Rank the open reminders **due-date-first, priority-aware** (across ALL lists):
+  overdue (`dueISO` before today) → due today (`dueISO` == today) → upcoming (soonest `dueISO`)
+  → undated. Within/across ties, boost by Apple `priority` (1 high > 5 med > 9 low > 0 none) so an
+  undated high-priority item floats above undated/none items. Note which list each belongs to.
+- The single highest-leverage action for today = the top of that ranking, tied to today's
+  schedule. Use judgment for phrasing, but the ranking (not `## Priorities now`) decides it.
 - Propose a sensible ordering for the day (fit the deep work around the fixed calendar events).
 - **Suggest, never write.** You may *propose* a calendar block or a reminder change in the briefing,
   but DO NOT call any task/calendar write command or MCP to create/edit anything. The user confirms
@@ -28,7 +34,8 @@ conventions. Be concise. This runs automatically each morning (and on demand).
 
 ## Produce
 A briefing under ~250 words, in this shape:
-- **MOST IMPORTANT TODAY** — the single highest-leverage action, grounded in `Priorities now`.
+- **MOST IMPORTANT TODAY** — the single highest-leverage action = the top-ranked reminder
+  (due-date first, priority-aware), tied to today's schedule.
 - **SCHEDULE** — today's events, one line each (time + what + a one-line prep note if useful).
 - **OPEN REMINDERS** — the open reminders, triaged/prioritized (overdue + due-today first).
 - **PROJECT PULSE** — one line per active project: status + next action.
@@ -51,7 +58,10 @@ A briefing under ~250 words, in this shape:
      "health":        "<the physical-state coaching line, or omit the key if no signals>"
    }' | python3 bin/twin-today.py merge-briefing
    ```
-   This preserves any scout `findings` already in the file (merge, not clobber).
+   This preserves any scout `findings` already in the file (merge, not clobber). List `reminders`
+   in ranked order. Set each `priority` to `high`/`medium`/`low` mapped from the native Apple
+   value (1→high, 5→medium, 9→low); when native is `0`, derive it from the due date
+   (overdue or due-today → `high`, else `medium`).
 
 ## Notify (one concise morning ping — optional)
 If a notification script is configured (e.g. `~/.claude/scripts/telegram-notify.sh`), send ONE
