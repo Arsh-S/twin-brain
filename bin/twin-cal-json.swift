@@ -1,7 +1,19 @@
 // twin calendar reader (JSON) — reads events from EventKit, emits JSON for the twin app.
-// Usage: swift twin-cal-json.swift [spanDays=7]
+// Usage: twin-cal-json [spanDays=7] [outFile]
+// When launched via the TwinCal.app bundle (LaunchServices, e.g. `open -W`), stdout is
+// not captured, so an optional outFile arg makes it write the JSON there instead.
 import EventKit
 import Foundation
+
+let span = CommandLine.arguments.count > 1 ? (Int(CommandLine.arguments[1]) ?? 7) : 7
+let outPath: String? = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : nil
+
+// Emit a payload to outFile (if given) or stdout, then exit.
+func emit(_ data: Data, code: Int32 = 0) -> Never {
+    if let p = outPath { try? data.write(to: URL(fileURLWithPath: p)) }
+    else { FileHandle.standardOutput.write(data) }
+    exit(code)
+}
 
 let store = EKEventStore()
 let sema = DispatchSemaphore(value: 0)
@@ -14,10 +26,9 @@ if #available(macOS 14.0, *) {
 sema.wait()
 guard granted else {
     FileHandle.standardError.write("twin: Calendar access denied (System Settings > Privacy > Calendars)\n".data(using: .utf8)!)
-    exit(1)
+    emit("{\"error\":\"Calendar access denied (System Settings > Privacy > Calendars)\"}".data(using: .utf8)!, code: 1)
 }
 
-let span = CommandLine.arguments.count > 1 ? (Int(CommandLine.arguments[1]) ?? 7) : 7
 let cal = Calendar.current
 let start = cal.startOfDay(for: Date())
 let end = cal.date(byAdding: .day, value: max(1, span), to: start)!
@@ -55,4 +66,4 @@ let out = events.map { e in
 
 let enc = JSONEncoder()
 let data = (try? enc.encode(out)) ?? "[]".data(using: .utf8)!
-FileHandle.standardOutput.write(data)
+emit(data)
