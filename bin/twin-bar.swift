@@ -87,6 +87,25 @@ enum TwinCLI {
             }
         }
     }
+
+    /// Run an arbitrary executable directly (used for /usr/sbin/screencapture).
+    /// Returns whether it exited 0; output is irrelevant for our callers.
+    static func exec(_ path: String, _ args: [String], timeout: TimeInterval = 120) async -> Bool {
+        await withCheckedContinuation { cont in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: path)
+                p.arguments = args
+                do { try p.run() } catch { cont.resume(returning: false); return }
+                let deadline = DispatchTime.now() + timeout
+                let group = DispatchGroup(); group.enter()
+                DispatchQueue.global().async { p.waitUntilExit(); group.leave() }
+                if group.wait(timeout: deadline) == .timedOut { p.terminate() }
+                p.waitUntilExit()
+                cont.resume(returning: p.terminationStatus == 0)
+            }
+        }
+    }
 }
 
 // MARK: - Voice recorder + on-device transcription
@@ -295,6 +314,27 @@ final class AppState: ObservableObject {
         answer = body.isEmpty ? (r.ok ? "Done." : "Failed.") : body
         flash(r.ok ? "\(label) done" : "\(label) failed", ok: r.ok)
         await refresh()
+    }
+
+    // MARK: screenshot
+    func screenshot() async {
+        // Interactive region capture to a temp file. Launching screencapture steals
+        // focus, so the menu-bar popover dismisses itself and won't be in the shot.
+        let tmp = NSTemporaryDirectory() + "twin-shot-\(Recorder.stamp()).png"
+        _ = await TwinCLI.exec("/usr/sbin/screencapture", ["-i", "-x", tmp], timeout: 120)
+        // ESC / cancel writes no file.
+        let fm = FileManager.default
+        let size = (try? fm.attributesOfItem(atPath: tmp)[.size] as? Int) ?? nil
+        guard fm.fileExists(atPath: tmp), (size ?? 0) > 0 else {
+            flash("Screenshot cancelled", ok: false); return
+        }
+        busy = true; busyLabel = "Reading screenshot…"; answerTitle = "Screenshot"; answer = nil
+        let r = await TwinCLI.run(["capture", "--image", tmp, "--source", "screenshot", "--ingest"], timeout: 600)
+        busy = false
+        try? fm.removeItem(atPath: tmp)
+        let body = (r.ok ? r.out : r.err).trimmingCharacters(in: .whitespacesAndNewlines)
+        if r.ok, !body.isEmpty { answer = body }
+        flash(r.ok ? "Screenshot ingested" : "Screenshot failed", ok: r.ok)
     }
 
     func openDashboard() {
@@ -507,6 +547,7 @@ struct PanelView: View {
             ActionButton(title: "Scout", icon: "binoculars", tint: .teal) { Task { await st.job("scout", label: "Scout") } }
             ActionButton(title: "Tidy", icon: "wand.and.sparkles", tint: .indigo) { Task { await st.job("tidy", label: "Tidy") } }
             ActionButton(title: "Nightly", icon: "moon.stars", tint: .purple) { Task { await st.job("nightly", label: "Nightly", timeout: 900) } }
+            ActionButton(title: "Screenshot", icon: "camera.viewfinder", tint: .pink) { Task { await st.screenshot() } }
             ActionButton(title: "Inbox", icon: "folder", tint: .gray) { st.revealInbox() }
         }
     }
