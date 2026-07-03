@@ -56,10 +56,24 @@ func reminderSource() -> EKSource? {
     return store.defaultCalendarForNewReminders()?.source ?? store.sources.first
 }
 
+// normalize a list name for matching: trim + collapse inner whitespace + lowercase.
+// so "MyList", "mylist", and " mylist " all match the same existing list.
+func norm(_ s: String) -> String {
+    s.trimmingCharacters(in: .whitespacesAndNewlines)
+     .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+     .lowercased()
+}
+
+// find an existing reminder list by case-insensitive, whitespace-tolerant name match.
+func findList(_ name: String) -> EKCalendar? {
+    let n = norm(name)
+    return store.calendars(for: .reminder).first(where: { norm($0.title) == n })
+}
+
 func getOrCreateList(_ name: String) throws -> EKCalendar {
-    if let c = store.calendars(for: .reminder).first(where: { $0.title == name }) { return c }
+    if let c = findList(name) { return c }  // reuse existing regardless of casing/spacing
     let c = EKCalendar(for: .reminder, eventStore: store)
-    c.title = name
+    c.title = name.trimmingCharacters(in: .whitespacesAndNewlines)
     guard let src = reminderSource() else {
         FileHandle.standardError.write("no reminder source available\n".data(using: .utf8)!); exit(1)
     }
@@ -75,10 +89,45 @@ func findReminder(_ q: String) -> EKReminder? {
     return all.first(where: { ($0.title ?? "").lowercased() == needle }) ?? all.first(where: { ($0.title ?? "").lowercased().contains(needle) })
 }
 
+// minimal JSON string escaping for the --json list mode
+func jsonStr(_ s: String) -> String {
+    var out = "\""
+    for c in s.unicodeScalars {
+        switch c {
+        case "\"": out += "\\\""
+        case "\\": out += "\\\\"
+        case "\n": out += "\\n"
+        case "\r": out += "\\r"
+        case "\t": out += "\\t"
+        default:
+            if c.value < 0x20 { out += String(format: "\\u%04x", c.value) } else { out.unicodeScalars.append(c) }
+        }
+    }
+    out += "\""
+    return out
+}
+
 switch action {
 case "list":
-    let df = DateFormatter(); df.dateFormat = "MMM d"
     let rems = incomplete()
+    // `list --json` emits a machine-readable array (title/list/due/dueISO/priority) so the
+    // app + agenda can rank by due date and Apple's native priority. Plaintext otherwise.
+    if args.count > 2 && args[2] == "--json" {
+        let disp = DateFormatter(); disp.dateFormat = "MMM d"
+        let iso = DateFormatter(); iso.dateFormat = "yyyy-MM-dd"
+        var objs: [String] = []
+        for r in rems {
+            var due = "null", dueISO = "null"
+            if let dc = r.dueDateComponents, let d = Calendar.current.date(from: dc) {
+                due = jsonStr(disp.string(from: d)); dueISO = jsonStr(iso.string(from: d))
+            }
+            // EKReminder.priority: 0=none, 1=high, 5=medium, 9=low (Apple native)
+            objs.append("{\"title\":\(jsonStr(r.title ?? "(untitled)")),\"list\":\(jsonStr(r.calendar.title)),\"due\":\(due),\"dueISO\":\(dueISO),\"priority\":\(r.priority)}")
+        }
+        print("[\(objs.joined(separator: ","))]")
+        break
+    }
+    let df = DateFormatter(); df.dateFormat = "MMM d"
     for r in rems {
         var due = ""
         if let dc = r.dueDateComponents, let d = Calendar.current.date(from: dc) { due = "  (due \(df.string(from: d)))" }
@@ -115,7 +164,7 @@ case "move":
 
 case "renamelist":
     guard args.count > 3 else { FileHandle.standardError.write("usage: renamelist \"old\" \"new\"\n".data(using:.utf8)!); exit(1) }
-    guard let cal = store.calendars(for: .reminder).first(where: { $0.title == args[2] }) else { FileHandle.standardError.write("no list \"\(args[2])\"\n".data(using:.utf8)!); exit(1) }
+    guard let cal = findList(args[2]) else { FileHandle.standardError.write("no list \"\(args[2])\"\n".data(using:.utf8)!); exit(1) }
     if !cal.allowsContentModifications { FileHandle.standardError.write("list \"\(args[2])\" is read-only\n".data(using:.utf8)!); exit(1) }
     let old = cal.title; cal.title = args[3]
     try store.saveCalendar(cal, commit: true)
@@ -124,7 +173,7 @@ case "renamelist":
 case "dellist":
     guard args.count > 2 else { FileHandle.standardError.write("usage: dellist \"name\" [\"moveOpenTo\"]\n".data(using:.utf8)!); exit(1) }
     let reminderCals = store.calendars(for: .reminder)
-    guard let cal = reminderCals.first(where: { $0.title == args[2] }) else { FileHandle.standardError.write("no list \"\(args[2])\"\n".data(using:.utf8)!); exit(1) }
+    guard let cal = findList(args[2]) else { FileHandle.standardError.write("no list \"\(args[2])\"\n".data(using:.utf8)!); exit(1) }
     if reminderCals.count <= 1 { FileHandle.standardError.write("can't delete the only list\n".data(using:.utf8)!); exit(1) }
     // reassign open reminders in this list to a target list so they aren't lost
     let targetName = args.count > 3 && !args[3].isEmpty ? args[3] : (reminderCals.first(where: { $0.title != cal.title })?.title ?? "Reminders")
