@@ -27,6 +27,8 @@ RESEARCH_TOOLS="Bash,Read,Write,Edit,Glob,Grep,WebSearch,WebFetch"
 AGENDA_TOOLS="Bash,Read,Write,Edit,Glob,Grep,mcp__google-calendar__list-events,mcp__google-calendar__list-calendars,mcp__google-calendar__get-current-time,mcp__google-calendar__create-event"
 SCOUT_TOOLS="Bash,Read,Write,Edit,Glob,Grep,WebSearch,WebFetch"   # discovery scout: web + local, no MCP calendar writes
 CHEAP_MODEL="${TWIN_CHEAP_MODEL:-haiku}"   # mechanical work runs on a cheap model to save quota
+ASK_MODEL="${TWIN_ASK_MODEL:-sonnet}"      # `twin ask` runs on a fast model for speed; --deep forces the default (opus)
+EVENT_CALENDAR="${TWIN_EVENT_CALENDAR:-Personal}"  # default Apple Calendar to write events into
 RESEARCH_TARGET="${TWIN_RESEARCH_TARGET:-${TWIN_RESEARCH_CAP:-3}}"  # soft target for web-research gaps per run (may be exceeded for high-value gaps)
 REMINDER_LIST="${TWIN_REMINDER_LIST:-Reminders}"   # Apple Reminders list to write into
 
@@ -89,16 +91,49 @@ PY
 }
 
 cmd_capture() {
-  local text="" source="cli" project="" mode="arg"
+  local text="" source="cli" project="" mode="arg" ingest=""
   while [ $# -gt 0 ]; do
     case "$1" in
-      --file) mode="file"; text="$2"; shift 2;;
+      --file)  mode="file"; text="$2"; shift 2;;
+      --image) mode="image"; text="$2"; shift 2;;
       --stdin) mode="stdin"; shift;;
       --source) source="$2"; shift 2;;
       --project) project="$2"; shift 2;;
+      --ingest) ingest="1"; shift;;
       *) text="$1"; shift;;
     esac
   done
+
+  # Image capture: copy the image into the inbox and write a companion note that
+  # tells the ingest agent to READ the picture (vision) and integrate its content,
+  # then retire both files together. --ingest reads it into the wiki immediately.
+  if [ "$mode" = "image" ]; then
+    [ -f "$text" ] || die "no such image: $text"
+    [ "$source" = "cli" ] && source="image"
+    local base img note
+    base="$(stamp)-$(rnd)"
+    img="$INBOX/$base.png"; note="$INBOX/$base.md"
+    cp "$text" "$img" || die "could not copy image into inbox"
+    {
+      echo "---"
+      echo "captured: $(ts)"
+      echo "source: $source"
+      [ -n "$project" ] && echo "project: $project"
+      echo "image: raw-sources/inbox/$base.png"
+      echo "status: unprocessed"
+      echo "---"
+      echo
+      echo "Image capture. **Read the image** at \`raw-sources/inbox/$base.png\` (use your"
+      echo "image-reading ability). Extract every durable fact, link, code snippet, or task it"
+      echo "contains and integrate it into the wiki like any other source. When done, move BOTH"
+      echo "this note and the image into \`raw-sources/processed/\`."
+    } > "$note"
+    logline "capture | source=$source${project:+ project=$project} image -> ${note#$TWIN_DIR/}"
+    echo "captured -> ${note#$TWIN_DIR/}"
+    [ -n "$ingest" ] && cmd_ingest "$note"
+    return 0
+  fi
+
   local body
   case "$mode" in
     file)  body="$(cat "$text")"; source="${source:-file:$text}";;
@@ -119,6 +154,7 @@ cmd_capture() {
   } > "$f"
   logline "capture | source=$source${project:+ project=$project} -> ${f#$TWIN_DIR/}"
   echo "captured -> ${f#$TWIN_DIR/}"
+  [ -n "$ingest" ] && cmd_ingest "$f"
 }
 
 cmd_ingest() {
@@ -140,8 +176,10 @@ $pending"
 }
 
 cmd_ask() {
-  [ $# -gt 0 ] || die "usage: twin ask \"question\""
-  run_agent "$SKILLS/ask.md" "Question: $*"
+  local model="$ASK_MODEL"
+  [ "${1:-}" = "--deep" ] && { model=""; shift; }   # --deep: use the default (opus) for hard synthesis
+  [ $# -gt 0 ] || die "usage: twin ask [--deep] \"question\""
+  run_agent "$SKILLS/ask.md" "Question: $*" "$model"
 }
 
 cmd_clip() { # fetch a web page as clean markdown (defuddle) into the inbox
@@ -191,6 +229,8 @@ cmd_remind() { # Apple Reminders via EventKit (no app launch).
     done)   shift; swift "$rem" done "${1:?match}"; logline "remind done | $1";;
     edit)   shift; swift "$rem" edit "${1:?match}" "${2:?new title}"; logline "remind edit | $1 -> $2";;
     rm|del|delete) shift; swift "$rem" delete "${1:?match}"; logline "remind rm | $1";;
+    move)   shift; swift "$rem" move "${1:?match}" "${2:?list}"; logline "remind move | $1 -> $2";;
+    lists)  swift "$rem" lists;;
     *)
       local text="" due="" list="$REMINDER_LIST"
       while [ $# -gt 0 ]; do
@@ -213,11 +253,72 @@ cmd_calendar() { # events from ALL Apple Calendar accounts via EventKit (no app 
 }
 
 cmd_reminders() { # open reminders via EventKit (no app launch); fall back to osascript if not permitted
+  # pass --json to get machine-readable output (title/list/due/dueISO/priority) for ranking.
   [ "$(uname)" = "Darwin" ] || die "twin reminders needs macOS"
-  if command -v swift >/dev/null 2>&1 && swift "$SELF/twin-rem.swift" list 2>/dev/null; then
+  if command -v swift >/dev/null 2>&1 && swift "$SELF/twin-rem.swift" list "$@" 2>/dev/null; then
     return 0
   fi
   osascript -e 'tell application "Reminders" to return name of (reminders whose completed is false)' 2>/dev/null | tr ',' '\n'
+}
+
+cmd_event() { # create/edit/delete an Apple Calendar event via EventKit (no app launch).
+  #   twin event "title" --start "2026-06-20 09:00" [--end "2026-06-20 10:00"] [--cal NAME] [--notes "..."]
+  #   twin event lists      list writable calendars
+  #   twin event edit "match" [--title ..] [--start ..] [--end ..] [--notes ..] [--cal NAME | --any]
+  #   twin event rm "match" [--cal NAME | --any]
+  [ "$(uname)" = "Darwin" ] || die "twin event needs macOS (Apple Calendar)"
+  command -v swift >/dev/null 2>&1 || die "twin event needs swift (Xcode Command Line Tools)"
+  local cal_swift="$SELF/twin-cal.swift"
+  case "${1:-}" in
+    lists|calendars) swift "$cal_swift" calendars; return $?;;
+    rm|del|delete)
+      shift
+      local match="" scope="$EVENT_CALENDAR"
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --cal) scope="$2"; shift 2;;
+          --any) scope=""; shift;;
+          *) match="$1"; shift;;
+        esac
+      done
+      [ -n "$match" ] || die "usage: twin event rm \"match\" [--cal NAME | --any]"
+      swift "$cal_swift" delete "$match" "$scope" && logline "event rm | $match${scope:+ [$scope]}"
+      return $?
+      ;;
+    edit)
+      shift
+      local match="" scope="$EVENT_CALENDAR" ntitle="" nstart="" nend="" nnotes=""
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --cal)   scope="$2"; shift 2;;
+          --any)   scope=""; shift;;
+          --title) ntitle="$2"; shift 2;;
+          --start) nstart="$2"; shift 2;;
+          --end)   nend="$2"; shift 2;;
+          --notes) nnotes="$2"; shift 2;;
+          *) match="$1"; shift;;
+        esac
+      done
+      [ -n "$match" ] || die "usage: twin event edit \"match\" [--title ..] [--start ..] [--end ..] [--notes ..] [--cal NAME | --any]"
+      swift "$cal_swift" edit "$match" "$scope" "$ntitle" "$nstart" "$nend" "$nnotes" \
+        && logline "event edit | $match"
+      return $?
+      ;;
+  esac
+  local title="" start="" end="" cal="$EVENT_CALENDAR" notes=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --start) start="$2"; shift 2;;
+      --end)   end="$2"; shift 2;;
+      --cal)   cal="$2"; shift 2;;
+      --notes) notes="$2"; shift 2;;
+      *) title="$1"; shift;;
+    esac
+  done
+  [ -n "$title" ] || die "usage: twin event \"title\" --start \"2026-06-20 09:00\" [--end ...] [--cal NAME] [--notes ...]"
+  [ -n "$start" ] || die "twin event needs --start (e.g. \"2026-06-20 09:00\" or \"2026-06-20\" for all-day)"
+  swift "$cal_swift" add "$title" "$start" "$end" "$cal" "$notes" \
+    && logline "event | $title @ $start${end:+ -> $end} [$cal]"
 }
 
 cmd_agenda() { # read Apple Calendar (all accounts) + Apple Reminders + priorities -> briefing in generated/
@@ -601,18 +702,22 @@ twin - your second brain (system: twin, instance: <your vault>)
   twin onboard                     guided first run: setup + a live capture->ingest->ask demo
   twin capture "text"              quick-capture a thought to the inbox
   twin capture --file PATH         capture a file's contents
+  twin capture --image PATH        capture an image; ingest reads it (vision)
   echo x | twin capture --stdin    capture from a pipe
-      [--source LABEL] [--project NAME]
+      [--source LABEL] [--project NAME] [--ingest]
   twin ingest [--all|PATH]         compile inbox sources into the wiki (Claude)
-  twin ask "question"              query the wiki with citations (Claude)
+  twin ask [--deep] "question"     query the wiki with citations (fast model; --deep=engine default)
   twin clip URL                    fetch a web page as clean markdown (defuddle)
   twin search "query"              keyword/semantic search the wiki
   twin lint                        deep health-check + reconcile + auto-clean (smart model)
   twin tidy                        cheap mechanical clean + sort into MOCs (Haiku)
   twin research [N]                fill ~N web-research gaps (default 3, soft target)
   twin scout [--deep|--daily]      proactive web discovery -> 'Worth your time' findings
-  twin remind "text" [--due STR]   create an Apple Reminder (macOS)
-  twin agenda                      briefing: Google Calendar + Reminders + priorities -> generated/
+  twin remind "text" [--due STR]   add an Apple Reminder (macOS) [--list NAME]
+      twin remind done|edit|rm|move "match" [arg] / twin remind lists
+  twin event "title" --start WHEN  add an Apple Calendar event [--end ..] [--cal NAME] [--notes ..]
+      twin event edit|rm "match" [flags] / twin event lists
+  twin agenda                      briefing: calendar + reminders + priorities -> generated/
   twin morning                     daily 08:00 job: briefing + triage + scout peek + sync
   twin chat TRANSCRIPT [CWD]       capture a session transcript (hook)
   twin track [PATH]                mark a project as tracked in the brain
@@ -623,7 +728,7 @@ twin - your second brain (system: twin, instance: <your vault>)
   twin nightly                     ingest + (conditional) tidy + sync  [cheap, scheduled]
   twin weekly                      ingest + lint + research + scout + tidy + sync  [deep, scheduled]
   twin doctor                      health check: deps, permissions, schedule, sync
-  twin health [ingest|import ZIP|status|coach]  ingest Apple Health export -> wiki (deterministic)
+  twin health [ingest|import ZIP|status|coach|json]  ingest Apple Health export -> wiki (deterministic)
   twin app                         launch the local web UI (http://localhost:5179)
   twin bar [build|restart|stop]    macOS menu bar app (quick capture, voice notes, ask)
   twin status                      show brain stats
@@ -645,6 +750,7 @@ main() {
     remind)   cmd_remind "$@";;
     calendar)  cmd_calendar "$@";;
     reminders) cmd_reminders "$@";;
+    event)     cmd_event "$@";;
     agenda)    cmd_agenda "$@";;
     morning)   cmd_morning "$@";;
     chat)     cmd_chat "$@";;
