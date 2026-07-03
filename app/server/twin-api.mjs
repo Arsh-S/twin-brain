@@ -204,6 +204,20 @@ async function getToday() {
   } catch { return empty }
 }
 
+async function getHealth() {
+  // twin-health.py emits the whole dashboard payload as one JSON blob
+  // (latest snapshot, 7d/30d baselines, timeline, coach signals, patterns).
+  // Deterministic Python is the single source of truth; we just pass it through.
+  const r = await twin('health', 'json')
+  if (!r.ok) return { ok: false, error: (r.stderr || 'health read failed').trim(), metrics: [], timeline: [] }
+  try {
+    const d = JSON.parse(r.stdout.trim() || '{}')
+    return { ok: true, ...d }
+  } catch (e) {
+    return { ok: false, error: 'health parse failed: ' + String(e?.message || e), metrics: [], timeline: [] }
+  }
+}
+
 async function getRegistry() {
   try {
     const j = JSON.parse(await readFile(join(REPO, 'config', 'projects.json'), 'utf8'))
@@ -303,6 +317,7 @@ export async function handle(req, res) {
         case 'wiki/page': return json(await getWikiPage(q('name', '')))
         case 'profile': return json(await getProfile())
         case 'today': return json(await getToday())
+        case 'health': return json(await getHealth())
         case 'registry': return json(await getRegistry())
         case 'config': return json(await getConfig())
         case 'doctor': return json(await getDoctor())

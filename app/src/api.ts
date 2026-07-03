@@ -12,6 +12,15 @@ export interface CalEvent { title: string; start: string; end: string; allDay: b
 export interface Finding { title: string; why: string; when: string; where: string; url: string; score: number; pushed?: boolean }
 export interface Briefing { mostImportant?: string; schedule?: { time: string; what: string; prep?: string }[]; reminders?: { title: string; list?: string; due?: string; priority?: string }[]; projectPulse?: { project: string; status: string; next: string }[] }
 export interface Today { date: string; briefing: Briefing | null; findings: Finding[] }
+export interface HealthDay { date: string; metrics: Record<string, number>; sleep: Record<string, number> | null; workouts: { name: string; minutes: number | null }[] }
+export interface HealthMetric { name: string; latest: number | null; d7: number | null; d30: number | null }
+export interface HealthSignal { kind: string; severity: number; text: string }
+export interface Health {
+  ok: boolean; error?: string
+  generated?: string | null; days_stored?: number
+  latest?: HealthDay | null; metrics?: HealthMetric[]; timeline?: HealthDay[]
+  coach?: { line: string; signals: HealthSignal[] }; patterns?: string[]
+}
 
 async function getJSON<T>(path: string): Promise<T> {
   const r = await fetch('/api/' + path)
@@ -33,6 +42,7 @@ export const api = {
   wikiPage: (name: string) => getJSON<WikiPage>('wiki/page?name=' + encodeURIComponent(name)),
   profile: () => getJSON<{ priorities: string[] }>('profile'),
   today: () => getJSON<Today>('today'),
+  health: () => getJSON<Health>('health'),
   registry: () => getJSON<{ registry: RegistryEntry[] }>('registry'),
   config: () => getJSON<{ config: string }>('config'),
   doctor: () => getJSON<{ groups: DoctorGroup[] }>('doctor'),

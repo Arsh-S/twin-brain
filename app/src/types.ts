@@ -1,5 +1,5 @@
 export type Screen =
-  | 'today' | 'capture' | 'ask' | 'wiki' | 'tasks' | 'calendar' | 'maintain' | 'settings'
+  | 'today' | 'capture' | 'ask' | 'wiki' | 'tasks' | 'calendar' | 'health' | 'maintain' | 'settings'
 
 export type Mode = 'light' | 'dark'
 export type Direction = 'A' | 'B' // Editorial (serif) vs Console (mono)

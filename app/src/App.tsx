@@ -3,11 +3,11 @@ import type { ChangeEvent, DragEvent } from 'react'
 import { css } from './css'
 import { applyTheme } from './theme'
 import { api } from './api'
-import type { Activity, CalEvent, Capture, DoctorGroup, Finding, RegistryEntry, Reminder, Today, WikiPage, WikiTreeDomain } from './api'
+import type { Activity, CalEvent, Capture, DoctorGroup, Finding, Health, RegistryEntry, Reminder, Today, WikiPage, WikiTreeDomain } from './api'
 import type { Direction, Mode, Screen } from './types'
 import { Loading, MarkText, Spinner } from './ui'
 
-const SCREENS: Screen[] = ['today', 'capture', 'ask', 'wiki', 'tasks', 'calendar', 'maintain', 'settings']
+const SCREENS: Screen[] = ['today', 'capture', 'ask', 'wiki', 'tasks', 'calendar', 'health', 'maintain', 'settings']
 let JOB_SEQ = 1
 const PREFS_KEY = 'twin.prefs.v1'
 const DEFAULT_ACCENT = '#2E8C58'
@@ -58,13 +58,14 @@ interface Live {
   calOk: boolean
   calEvents: CalEvent[]
   today: Today | null
+  health: Health | null
 }
 
 const EMPTY_LIVE: Live = {
   loading: true,
   status: { inbox: 0, chats: 0, pages: 0, tracked: 0 },
   captures: [], reminders: [], lists: [], activity: [], wikiTree: [], page: null,
-  registry: [], config: '{}', doctor: [], calOk: false, calEvents: [], today: null,
+  registry: [], config: '{}', doctor: [], calOk: false, calEvents: [], today: null, health: null,
 }
 
 function loadPrefs(): { mode: Mode; direction: Direction; accent: string; screen: Screen } {
@@ -88,6 +89,22 @@ function humanSize(n: number): string {
   return (n / 1024 / 1024).toFixed(1) + ' MB'
 }
 const TEXTUAL = /\.(md|markdown|txt|text|json|js|jsx|ts|tsx|csv|tsv|log|ya?ml|toml|sh|bash|zsh|py|rb|go|rs|c|h|cpp|java|html?|css|svg|xml)$/i
+
+// Apple Health metric presentation. `primary` metrics surface as hero stat cards;
+// the rest live in the baselines table. Units only where unambiguous (energy=kcal,
+// headphone=dB, *_percentage=%); distance/speed left unitless (export unit varies).
+const HMETA: Record<string, { label: string; unit: string; dec: number; primary: boolean }> = {
+  step_count: { label: 'Steps', unit: '', dec: 0, primary: true },
+  active_energy: { label: 'Active energy', unit: 'kcal', dec: 0, primary: true },
+  basal_energy_burned: { label: 'Basal energy', unit: 'kcal', dec: 0, primary: true },
+  flights_climbed: { label: 'Flights climbed', unit: '', dec: 0, primary: true },
+  walking_running_distance: { label: 'Walk + run distance', unit: '', dec: 2, primary: true },
+  walking_speed: { label: 'Walking speed', unit: '', dec: 1, primary: false },
+  walking_step_length: { label: 'Step length', unit: '', dec: 0, primary: false },
+  walking_asymmetry_percentage: { label: 'Walking asymmetry', unit: '%', dec: 1, primary: false },
+  walking_double_support_percentage: { label: 'Double support', unit: '%', dec: 1, primary: false },
+  headphone_audio_exposure: { label: 'Headphone audio', unit: 'dB', dec: 0, primary: false },
+}
 
 function useViewport(): number {
   const [w, setW] = useState(() => (typeof window !== 'undefined' ? window.innerWidth : 1320))
@@ -161,7 +178,7 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!e.altKey) return
-      const m = /^Digit([1-8])$/.exec(e.code)
+      const m = /^Digit([1-9])$/.exec(e.code)
       if (m) { e.preventDefault(); patch({ screen: SCREENS[parseInt(m[1], 10) - 1] }) }
     }
     window.addEventListener('keydown', onKey)
@@ -185,7 +202,7 @@ export default function App() {
   useEffect(() => {
     let alive = true
     ;(async () => {
-      const [status, caps, rems, lst, act, tree, prof, reg, cfg, doc, cal, tday] = await Promise.all([
+      const [status, caps, rems, lst, act, tree, prof, reg, cfg, doc, cal, tday, hlth] = await Promise.all([
         api.status().catch(() => EMPTY_LIVE.status),
         api.captures().catch(() => ({ captures: [] })),
         api.reminders().catch(() => ({ ok: false, reminders: [] as Reminder[] })),
@@ -198,6 +215,7 @@ export default function App() {
         api.doctor().catch(() => ({ groups: [] })),
         api.calendar(7).catch(() => ({ ok: false, events: [] as CalEvent[] })),
         api.today().catch(() => null as Today | null),
+        api.health().catch(() => null as Health | null),
       ])
       if (!alive) return
       // pick a sensible default wiki page
@@ -207,7 +225,7 @@ export default function App() {
       setLive({
         loading: false, status, captures: caps.captures, reminders: rems.reminders || [], lists: lst.lists || [], activity: act.activity,
         wikiTree: tree.domains, page: null, registry: reg.registry, config: cfg.config, doctor: doc.groups,
-        calOk: cal.ok, calEvents: cal.events || [], today: tday,
+        calOk: cal.ok, calEvents: cal.events || [], today: tday, health: hlth,
       })
       const defaultList = (lst.lists || []).find(l => l !== 'Reminders') || (lst.lists || [])[0] || ''
       setS(prev => ({ ...prev, prioritiesDraft: prof.priorities, currentPage: prev.currentPage ?? first, addList: prev.addList || defaultList }))
@@ -885,6 +903,103 @@ export default function App() {
             )}
 
             {/* ===== MAINTAIN ===== */}
+            {/* ===== HEALTH ===== */}
+            {s.screen === 'health' && (
+              <div>
+                <div style={css('display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:6px')}>
+                  <div style={css('font-family:var(--font-display);font-size:30px;font-weight:600;letter-spacing:-.02em')}>Health</div>
+                  <button className="hov-surface2" onClick={() => runMaint('agenda')} title="Ingest latest exports + rebuild the briefing"
+                    style={css('display:inline-flex;align-items:center;gap:7px;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:var(--radius-sm);padding:7px 12px;font-size:12px;font-weight:600;cursor:pointer;box-shadow:var(--shadow)')}>↻ Refresh briefing</button>
+                </div>
+                <div style={css('font-size:13.5px;color:var(--text-2);margin-bottom:20px')}>
+                  Apple Health via Health Auto Export · deterministic aggregation (no LLM){vm.hLatestDate ? ` · latest ${vm.hLatestDate}` : ''}{vm.hDays ? ` · ${vm.hDays} days stored` : ''}
+                </div>
+
+                {live.loading ? <Loading label="Loading health…" /> : !vm.hOk ? (
+                  <div style={css('background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);padding:18px 20px;font-size:13.5px;color:var(--text-3)')}>
+                    No health data yet. Run <code style={css('font-family:var(--font-mono);color:var(--text-2)')}>twin health ingest</code> once your Health Auto Export files have synced.
+                  </div>
+                ) : (
+                  <div style={css('display:flex;flex-direction:column;gap:16px')}>
+
+                    {/* coach signals */}
+                    {vm.hSignals.length > 0 && (
+                      <div style={css('display:flex;flex-direction:column;gap:10px')}>
+                        {vm.hSignals.map(sg => (
+                          <div key={sg.key} style={css(`background:var(--surface);border:1px solid var(--border);border-left:3px solid ${sg.color};border-radius:var(--radius);box-shadow:var(--shadow);padding:13px 16px;font-size:14px;line-height:1.5;color:var(--text)`)}>{sg.text}</div>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* latest-day hero stat cards */}
+                    {vm.hCards.length > 0 && (
+                      <div style={css('display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px')}>
+                        {vm.hCards.map(c => (
+                          <div key={c.key} style={css('background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);padding:14px 16px')}>
+                            <div style={css('font-family:var(--font-mono);font-size:10px;letter-spacing:.13em;text-transform:uppercase;color:var(--text-3);margin-bottom:8px')}>{c.label}</div>
+                            <div style={css('display:flex;align-items:baseline;gap:5px')}>
+                              <span style={css('font-family:var(--font-display);font-size:26px;font-weight:600;letter-spacing:-.01em')}>{c.value}</span>
+                              {c.unit ? <span style={css('font-size:12px;color:var(--text-3)')}>{c.unit}</span> : null}
+                            </div>
+                            <div style={css('font-family:var(--font-mono);font-size:10.5px;color:var(--text-3);margin-top:6px')}>7d avg {c.avg7}{c.unit ? ' ' + c.unit : ''}</div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* steps sparkline */}
+                    {vm.hBars.length > 0 && (
+                      <div style={css('background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);padding:16px 18px')}>
+                        <div style={css('display:flex;align-items:center;justify-content:space-between;margin-bottom:14px')}>
+                          <div style={css('font-family:var(--font-mono);font-size:10.5px;letter-spacing:.16em;text-transform:uppercase;color:var(--text-3)')}>Steps · last {vm.hBars.length} days</div>
+                          <div style={css('font-size:11px;color:var(--text-3)')}>peak {vm.hMaxLabel}</div>
+                        </div>
+                        <div style={css('display:flex;align-items:flex-end;gap:5px;height:120px')}>
+                          {vm.hBars.map(b => (
+                            <div key={b.key} title={`${b.label}: ${b.steps} steps`} style={css('flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;gap:5px')}>
+                              <div style={css(`width:100%;max-width:26px;height:${b.h}%;border-radius:4px 4px 0 0;background:${b.last ? 'var(--accent)' : 'color-mix(in oklab,var(--accent) 45%,var(--surface-2))'}`)} />
+                              <div style={css('font-family:var(--font-mono);font-size:8.5px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%')}>{b.label}</div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* patterns */}
+                    {vm.hPatterns.length > 0 && (
+                      <div style={css('background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);padding:16px 18px')}>
+                        <div style={css('font-family:var(--font-mono);font-size:10.5px;letter-spacing:.16em;text-transform:uppercase;color:var(--text-3);margin-bottom:11px')}>Patterns</div>
+                        <div style={css('display:flex;flex-direction:column;gap:8px')}>
+                          {vm.hPatterns.map((p, i) => (
+                            <div key={i} style={css('display:flex;gap:9px;font-size:13.5px;line-height:1.5;color:var(--text)')}>
+                              <span style={css('color:var(--accent);flex:0 0 auto')}>•</span>
+                              <MarkText text={p} onLink={selectPage} />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* baselines table */}
+                    <div style={css('background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);padding:6px 0')}>
+                      <div style={css('display:grid;grid-template-columns:1.6fr 1fr 1fr 1fr;gap:8px;padding:12px 18px 8px;font-family:var(--font-mono);font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--text-3)')}>
+                        <div>Metric</div><div style={css('text-align:right')}>Latest</div><div style={css('text-align:right')}>7d avg</div><div style={css('text-align:right')}>30d avg</div>
+                      </div>
+                      {vm.hBaselines.map(m => (
+                        <div key={m.key} style={css('display:grid;grid-template-columns:1.6fr 1fr 1fr 1fr;gap:8px;padding:9px 18px;border-top:1px solid var(--border);font-size:13px;align-items:baseline')}>
+                          <div style={css('color:var(--text)')}>{m.label}{m.unit ? <span style={css('color:var(--text-3);font-size:11px')}> ({m.unit})</span> : null}</div>
+                          <div style={css('text-align:right;font-family:var(--font-mono);color:var(--text)')}>{m.latest}</div>
+                          <div style={css('text-align:right;font-family:var(--font-mono);color:var(--text-2)')}>{m.d7}</div>
+                          <div style={css('text-align:right;font-family:var(--font-mono);color:var(--text-2)')}>{m.d30}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* ===== MAINTAIN ===== */}
             {s.screen === 'maintain' && (
               <div>
                 <div style={css('font-family:var(--font-display);font-size:30px;font-weight:600;letter-spacing:-.02em;margin-bottom:4px')}>Maintain</div>
@@ -1044,8 +1159,9 @@ function buildVM(s: UiState, live: Live, nowMs: number) {
     { key: 'wiki', label: 'Wiki', kbd: '⌥4' },
     { key: 'tasks', label: 'Tasks', kbd: '⌥5' },
     { key: 'calendar', label: 'Calendar', kbd: '⌥6' },
-    { key: 'maintain', label: 'Maintain', kbd: '⌥7' },
-    { key: 'settings', label: 'Settings', kbd: '⌥8' },
+    { key: 'health', label: 'Health', kbd: '⌥7' },
+    { key: 'maintain', label: 'Maintain', kbd: '⌥8' },
+    { key: 'settings', label: 'Settings', kbd: '⌥9' },
   ] as { key: Screen; label: string; kbd: string; badge?: number }[])
     .map(n => ({ ...n, badge: n.badge || null, style: navStyle(s.screen === n.key) }))
 
@@ -1203,7 +1319,36 @@ function buildVM(s: UiState, live: Live, nowMs: number) {
 
   const syncing = s.jobs.some(j => j.label === 'sync')
 
+  // ---- health dashboard ----
+  const health = live.health
+  const hOk = !!health?.ok
+  const hnum = (v: number | null | undefined, dec: number) =>
+    v == null ? '—' : Number(v).toLocaleString('en-US', { maximumFractionDigits: dec })
+  const hmeta = (name: string) => HMETA[name] || { label: name.replace(/_/g, ' '), unit: '', dec: 1, primary: false }
+  const hMetricsAll = health?.metrics || []
+  const hCards = hMetricsAll.filter(m => hmeta(m.name).primary && m.latest != null).map(m => {
+    const meta = hmeta(m.name)
+    return { key: m.name, label: meta.label, unit: meta.unit, value: hnum(m.latest, meta.dec), avg7: hnum(m.d7, meta.dec) }
+  })
+  const hBaselines = hMetricsAll.map(m => {
+    const meta = hmeta(m.name)
+    return { key: m.name, label: meta.label, unit: meta.unit, latest: hnum(m.latest, meta.dec), d7: hnum(m.d7, meta.dec), d30: hnum(m.d30, meta.dec) }
+  })
+  const hSeries = (health?.timeline || []).map(d => ({ date: d.date, steps: (d.metrics?.step_count ?? null) as number | null }))
+  const hMaxSteps = Math.max(1, ...hSeries.map(x => x.steps || 0))
+  const hBars = hSeries.map((x, i) => ({
+    key: i, h: x.steps == null ? 0 : Math.max(2, Math.round((x.steps / hMaxSteps) * 100)),
+    label: x.date.slice(5), steps: x.steps == null ? '—' : hnum(x.steps, 0),
+    last: i === hSeries.length - 1,
+  }))
+  const sevColor = (sev: number) => sev >= 3 ? 'var(--warn)' : sev === 2 ? 'var(--accent)' : 'var(--text-2)'
+  const hSignals = (health?.coach?.signals || []).map((sg, i) => ({ key: i, text: sg.text, color: sevColor(sg.severity) }))
+  const hPatterns = health?.patterns || []
+  const hDays = health?.days_stored || 0
+  const hLatestDate = health?.latest?.date || null
+
   return {
+    hOk, hCards, hBaselines, hBars, hSignals, hPatterns, hDays, hLatestDate, hMaxLabel: hnum(hMaxSteps, 0),
     nav, reminderGroups, openCount, capturesAll, wikiDomains,
     week, calList, calSelLabel, todayEvents, mostImportant, pulse, maintCards, doctorGroups,
     registry: live.registry, activity, jobsActive: s.jobs.length > 0, jobCount: s.jobs.length + ' running',
