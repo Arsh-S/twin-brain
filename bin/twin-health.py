@@ -447,6 +447,32 @@ def detect_patterns(twin_dir, today=None):
     return out
 
 
+# --- dashboard payload (webapp) ------------------------------------------
+
+def dashboard(twin_dir, today=None):
+    """Structured payload for the webapp Health screen. One deterministic source
+    of truth: latest snapshot, per-metric 7d/30d baselines, recent timeline,
+    coach signals, and detected patterns. No LLM, no markdown parsing."""
+    records = _read_records(twin_dir)
+    all_metrics = sorted({k for r in records for k in r.get("metrics", {})})
+    metrics = []
+    for m in all_metrics:
+        metrics.append({"name": m,
+                        "latest": records[-1]["metrics"].get(m) if records else None,
+                        "d7": _trend(records, m, 7),
+                        "d30": _trend(records, m, 30)})
+    signals = coach_signals(twin_dir, today)
+    return {
+        "generated": records[-1]["date"] if records else None,
+        "days_stored": len(records),
+        "latest": records[-1] if records else None,
+        "metrics": metrics,
+        "timeline": records[-30:],
+        "coach": {"line": coach_line(signals), "signals": signals},
+        "patterns": detect_patterns(twin_dir, today),
+    }
+
+
 # --- status + CLI --------------------------------------------------------
 
 def status(watch_dir, twin_dir):
@@ -494,6 +520,8 @@ def _main(argv):
         signals = coach_signals(twin)
         print(json.dumps({"line": coach_line(signals),
                           "signals": signals}, indent=2))
+    elif cmd == "json":
+        print(json.dumps(dashboard(twin), separators=(",", ":")))
     else:
         print(f"unknown: {cmd}")
         return 2

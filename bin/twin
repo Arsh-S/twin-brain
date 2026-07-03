@@ -589,7 +589,8 @@ cmd_health() { # Apple Health ingest/import/status (deterministic Python, no LLM
             logline "health import $1"; TWIN_DIR="$TWIN_DIR" python3 "$py" import "$1";;
     status) TWIN_DIR="$TWIN_DIR" python3 "$py" status;;
     coach)  TWIN_DIR="$TWIN_DIR" python3 "$py" coach;;
-    *) die "usage: twin health [ingest|import <zip>|status|coach]";;
+    json)   TWIN_DIR="$TWIN_DIR" python3 "$py" json;;
+    *) die "usage: twin health [ingest|import <zip>|status|coach|json]";;
   esac
 }
 
