@@ -172,6 +172,24 @@ class TestPage(unittest.TestCase):
         self.assertIn("2026-06-30", body)
         self.assertIn("[[profile]]", body)
 
+    def test_dashboard_payload_shape(self):
+        # today set past the fixture so all 3 days count as complete history
+        d = th.dashboard(self.twin, today="2026-07-01")
+        self.assertEqual(d["days_stored"], 3)
+        self.assertEqual(d["generated"], "2026-06-30")
+        self.assertEqual(d["latest"]["date"], "2026-06-30")
+        names = {m["name"] for m in d["metrics"]}
+        self.assertIn("step_count", names)
+        steps = next(m for m in d["metrics"] if m["name"] == "step_count")
+        self.assertEqual(steps["latest"], 10000)
+        self.assertAlmostEqual(steps["d7"], 9000)  # mean(8000,9000,10000)
+        self.assertEqual([t["date"] for t in d["timeline"]],
+                         ["2026-06-28", "2026-06-29", "2026-06-30"])
+        # 3 days is below the 4-record pattern threshold -> honestly empty
+        self.assertEqual(d["patterns"], [])
+        self.assertIn("line", d["coach"])
+        self.assertIn("signals", d["coach"])
+
 
 EXPORT_XML = """<?xml version="1.0" encoding="UTF-8"?>
 <HealthData>
