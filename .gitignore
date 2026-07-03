@@ -1,7 +1,24 @@
+# secrets / env
+.env
+.env.*
+*.pem
+*.key
+id_rsa*
+*credentials*
+*secret*
+
+# os / editor
 .DS_Store
+.obsidian/workspace*
+.trash/
 *.log
 
-# machine-local run state (nightly/weekly once-per-day/week stamps)
+# large/transient transcript copies (keep the summarized chat .md, not raw jsonl)
+# covers chats/ and processed/ — raw jsonl dumps are huge and can contain test-planted
+# token-like strings that trip the secret scanner; the curated .md is what we keep.
+**/*.transcript.jsonl
+
+# machine-local run state (nightly/weekly last-run stamps) — never sync across machines
 .state/
 
 # web app build artifacts + deps
@@ -9,7 +26,9 @@ app/node_modules/
 app/dist/
 app/.vite/
 app/tsconfig.tsbuildinfo
-__pycache__/
+
+# playwright test screenshots / traces
+.playwright-mcp/
 
 # menu bar app: built/signed bundle (compile locally with `twin bar build`)
 bin/TwinBar.app/
