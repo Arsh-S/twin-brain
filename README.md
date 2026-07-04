@@ -2,11 +2,12 @@
 
 # twin
 
-### A second brain that builds itself.
+### Remembers everything. Acts on all of it.
 
-twin turns Claude Code into a disciplined wiki maintainer. You feed it sources and work
-normally; it compiles a persistent, interlinked Markdown knowledge base that you fully own,
-then acts on it (reminders, calendar, a live web UI). No database, no API keys, no vendor lock-in.
+twin is a self-building second brain. You feed it sources and work normally; it compiles a
+persistent, interlinked Markdown knowledge base that you fully own, then **runs your day off it**:
+morning briefings, calendar, reminders, health coaching, and proactive web scouting, handled before
+you ask. Memory is only half of it. No database, no API keys, no vendor lock-in.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-black.svg)](LICENSE)
 ![Engine: Claude Code](https://img.shields.io/badge/engine-Claude%20Code-d97757)
@@ -51,19 +52,39 @@ pile of embeddings you can never read.
 Every page follows one pattern: a **compiled-truth summary** (rewritten as understanding evolves)
 on top of a **dated, append-only timeline** (so history stays auditable). Git is the undo button.
 
+And it does not stop at remembering. That same compiled memory drives a **life-OS layer**: a daily
+briefing that triages your calendar, tasks, priorities, and health; write access to Apple Reminders
+and Calendar; and a proactive scout that surfaces things worth your time. It is a memory with hands.
+
 ## Features
+
+**Remembers**
 
 | | |
 |---|---|
 | **Self-building wiki** | Drop sources in; the agent files, links, dedupes, and summarizes them into the right domain. |
-| **Auto-capture from your work** | A SessionStart hook injects relevant context into new Claude Code sessions; a SessionEnd hook backs up sessions. Per-project opt-in, so private projects stay private. |
 | **Compiled truth + timeline** | Current best understanding plus the dated history of how it was learned, on every page. |
+| **Auto-capture from your work** | A SessionStart hook injects relevant context into new Claude Code sessions; a SessionEnd hook backs up sessions. Per-project opt-in, so private projects stay private. |
+| **Ask, with citations** | `twin ask` reads the whole wiki and cites its source files, flagging gaps instead of fabricating. |
 | **Maps of Content** | Pages auto-sort into navigation hubs that scale to thousands of notes. |
+
+**Acts**
+
+| | |
+|---|---|
+| **Daily briefing** | `twin morning` (08:00) triages your calendar, open reminders, priorities, and health into one briefing on the Today screen. |
+| **Life-OS: reminders & calendar** | Read and write Apple Reminders and read all your Apple Calendars via EventKit, no app launch. `ingest` even turns action items in your notes into reminders. |
+| **Health coaching** | Pulls your Apple Health export into deterministic recovery, sleep, and activity signals (`twin health`) that surface in the briefing. |
+| **Proactive scout** | `twin scout` searches the outside world for events, deadlines, and opportunities ranked to your interests, and pings you when it finds one. |
+| **Web research** | `twin clip <url>` pulls clean Markdown (defuddle); the weekly pass fills knowledge gaps from the web, cited. |
+
+**Everywhere, and yours**
+
+| | |
+|---|---|
 | **Live web app** | A local React UI over the real vault: Today briefing, Capture, Ask, Wiki reader, Tasks, Calendar, Maintain, Settings. |
 | **Menu bar app** | A native macOS menu bar companion (`twin bar`): quick capture, on-device voice notes, ask, and one-tap jobs, always a click away. |
-| **Life-OS** | Read and write Apple Reminders and read all your Apple Calendars via EventKit, with a daily briefing. |
 | **Hybrid search** | `twin search` runs semantic (vector) + keyword search via qmd, falling back to grep. |
-| **Web research** | `twin clip <url>` pulls clean Markdown (defuddle); the weekly pass fills knowledge gaps from the web, cited. |
 | **Token-budgeted automation** | Nightly + weekly jobs that skip when nothing changed, run mechanical work on a cheap model, and only reason with the smart one. |
 | **Yours and safe** | Plain Markdown in a git repo. A secret scan runs before every push. |
 
