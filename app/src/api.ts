@@ -1,7 +1,7 @@
 // Client for the dev-server twin bridge (see app/server/twin-api.mjs).
 export interface Status { inbox: number; chats: number; pages: number; tracked: number }
 export interface Capture { file: string; ts: string; source: string; project: string | null; status: string; body: string }
-export interface Reminder { title: string; due: string | null; list: string }
+export interface Reminder { title: string; due: string | null; list: string; dueISO?: string | null; priority?: number }
 export interface Activity { ts: string; kind: string; text: string; detail: string }
 export interface PageBlock { isH?: boolean; isP?: boolean; isBullet?: boolean; isTl?: boolean; text?: string; date?: string }
 export interface WikiTreeDomain { key: string; label: string; pages: { name: string; pinned: boolean }[] }

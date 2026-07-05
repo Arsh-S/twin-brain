@@ -1,17 +1,22 @@
 // Dev-server bridge: turns the twin CLI + wiki files into a small JSON API the app fetches.
 // Runs only under `npm run dev` (Node middleware). The browser never shells out itself.
 import { execFile } from 'node:child_process'
-import { readFile, writeFile, readdir } from 'node:fs/promises'
+import { readFile, writeFile, readdir, rm } from 'node:fs/promises'
 import { resolve, dirname, join, basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const WIKI = join(REPO, 'wiki')
 const INBOX = join(REPO, 'raw-sources', 'inbox')
 const TWIN = join(REPO, 'bin', 'twin')
 const REM = join(REPO, 'bin', 'twin-rem.swift')
-const CALJSON = join(REPO, 'bin', 'twin-cal-json.swift')
+// Codesigned .app bundle whose Info.plist declares a calendar usage string, so it
+// holds its own TCC grant. A bare execFile of the binary attributes TCC to the
+// launchd parent (denied); launching the bundle via `open` routes through
+// LaunchServices so the read runs under the bundle's own calendar grant. The app
+// writes JSON to an outFile (stdout isn't captured through `open`). Build: bin/build-twin-cal.sh
+const CALAPP = join(REPO, 'bin', 'TwinCal.app')
 
 // Augment PATH so child tools (swift, qmd, claude, git) resolve regardless of how vite was launched.
 const ENV = {
@@ -76,23 +81,49 @@ async function getStatus() {
 }
 
 async function getCalendar(days) {
-  const r = await swift(CALJSON, String(days || 7))
-  if (!r.ok) return { ok: false, error: (r.stderr || 'calendar read failed').trim(), events: [] }
-  let events = []
-  try { events = JSON.parse(r.stdout || '[]') } catch { events = [] }
+  const n = Math.max(1, parseInt(days, 10) || 7)
+  const out = join(tmpdir(), `twin-cal-${n}.json`)
+  await rm(out, { force: true }).catch(() => {})
+  // `open` launches TwinCal.app via LaunchServices so the calendar read runs under
+  // the bundle's TCC grant; the app writes JSON to `out`. We poll for that file
+  // because `open -W` doesn't reliably block on this fast-exiting LSUIElement app.
+  await run('open', [CALAPP, '--args', String(n), out])
+  let raw = null
+  for (let i = 0; i < 40; i++) {
+    try { const t = await readFile(out, 'utf8'); if (t) { raw = t; break } } catch {}
+    await new Promise(r => setTimeout(r, 150))
+  }
+  if (!raw) return { ok: false, error: 'calendar read timed out', events: [] }
+  let parsed
+  try { parsed = JSON.parse(raw) } catch { return { ok: false, error: 'calendar parse failed', events: [] } }
+  if (!Array.isArray(parsed)) return { ok: false, error: (parsed && parsed.error) || 'calendar read failed', events: [] }
   // de-dupe identical (title,start) across overlapping calendars
   const seen = new Set()
-  events = events.filter(e => { const k = e.title + '|' + e.start; if (seen.has(k)) return false; seen.add(k); return true })
+  const events = parsed.filter(e => { const k = e.title + '|' + e.start; if (seen.has(k)) return false; seen.add(k); return true })
   return { ok: true, events }
 }
 
 async function getReminders() {
+  // Prefer the enriched JSON mode (title/list/due/dueISO/priority) so the app can rank by
+  // due date + Apple's native priority. Fall back to the legacy plaintext parse if it fails.
+  const j = await swift(REM, 'list', '--json')
+  if (j.ok) {
+    try {
+      const arr = JSON.parse(j.stdout.trim())
+      if (Array.isArray(arr)) {
+        return { ok: true, reminders: arr.map(x => ({
+          title: x.title, list: x.list, due: x.due ?? null,
+          dueISO: x.dueISO ?? null, priority: typeof x.priority === 'number' ? x.priority : 0,
+        })) }
+      }
+    } catch { /* fall through to plaintext */ }
+  }
   const r = await swift(REM, 'list')
   if (!r.ok) return { ok: false, error: (r.stderr || 'reminders read failed').trim(), reminders: [] }
   const reminders = []
   for (const line of r.stdout.split('\n')) {
     const m = /^- (.*?)(?:\s+\(due (.+?)\))?\s+\[(.+?)\]\s*$/.exec(line.trim())
-    if (m) reminders.push({ title: m[1], due: m[2] || null, list: m[3] })
+    if (m) reminders.push({ title: m[1], due: m[2] || null, list: m[3], dueISO: null, priority: 0 })
   }
   return { ok: true, reminders }
 }
