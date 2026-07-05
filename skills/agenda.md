@@ -6,9 +6,14 @@ conventions. Be concise. This runs automatically each morning (and on demand).
 ## Gather (in this order)
 1. **Who (context):** read `wiki/personal/profile.md`. `## Priorities now` is optional
    north-star background only — it does NOT drive the day. Reminders do (step 3).
-2. **Today's calendar:** run `twin calendar 1` via Bash (EventKit, all Apple Calendar accounts, no
-   app launch). If it prints "Calendar access denied", fall back to a calendar MCP's `list-events`
-   if one is configured. Each `twin calendar` line is `Title | start [calendar]`.
+2. **Today's calendar:** run `twin calendar 1` via Bash. This is the SINGLE source of truth —
+   it reads EventKit through the codesigned TwinCal.app bundle (works under launchd) and returns
+   ALL Apple Calendar accounts, which already include any Google/Exchange accounts subscribed as
+   CalDAV in the Calendar app. Each line is `when | Title [calendar]`. Do NOT reach for a calendar
+   MCP as a routine source — it is redundant with the Apple read and MCP OAuth tokens tend to expire
+   (a stale token is NOT a briefing failure). Only if `twin calendar 1` prints "Calendar access
+   denied" (bundle read genuinely broken) may you fall back to a calendar MCP's `list-events`, if
+   one is configured.
 3. **Open reminders (the driver):** run `twin reminders --json` via Bash (EventKit, no app launch).
    Each item is `{title, list, due, dueISO, priority}` — `dueISO` is `yyyy-mm-dd` (or null) and
    `priority` is Apple-native (0=none, 1=high, 5=medium, 9=low). If it errors on permissions,
