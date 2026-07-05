@@ -230,13 +230,19 @@ cmd_remind() { # Apple Reminders via EventKit (no app launch).
     edit)   shift; swift "$rem" edit "${1:?match}" "${2:?new title}"; logline "remind edit | $1 -> $2";;
     rm|del|delete) shift; swift "$rem" delete "${1:?match}"; logline "remind rm | $1";;
     move)   shift; swift "$rem" move "${1:?match}" "${2:?list}"; logline "remind move | $1 -> $2";;
-    lists)  swift "$rem" lists;;
+    list|lists)  swift "$rem" lists;;
+    -h|--help)
+      echo "usage: twin remind \"text\" [--due \"June 20, 2026 9:00 AM\"] [--list NAME]"
+      echo "       twin remind done|edit|rm|move \"match\" [arg]"
+      echo "       twin remind list"
+      ;;
     *)
       local text="" due="" list="$REMINDER_LIST"
       while [ $# -gt 0 ]; do
         case "$1" in
           --due)  due="$2"; shift 2;;
           --list) list="$2"; shift 2;;
+          --*)    die "twin remind: unknown flag '$1' (did you mean --due or --list?)";;
           *) text="$1"; shift;;
         esac
       done
