@@ -246,10 +246,60 @@ cmd_remind() { # Apple Reminders via EventKit (no app launch).
   esac
 }
 
+# Read Apple Calendar as JSON via the codesigned TwinCal.app bundle. The bundle's
+# Info.plist declares a Calendar usage string, so it holds its own TCC grant; launching
+# it through LaunchServices (`open`) runs the EventKit read as the bundle. A bare
+# `swift twin-cal.swift` attributes TCC to the launchd/terminal parent instead, which is
+# denied under launchd (the reason briefings saw no calendar). The app writes JSON to an
+# outFile because stdout isn't captured through `open`. Echoes JSON to stdout; returns 1
+# if the bundle is missing, times out, or reports an access error. Build it: bin/build-twin-cal.sh
+cal_read_json() { # <days>
+  local days="${1:-1}" app="$SELF/TwinCal.app" out json i=0
+  [ -d "$app" ] || return 1
+  out="$(mktemp -t twin-cal 2>/dev/null)" || return 1
+  open "$app" --args "$days" "$out" 2>/dev/null || { rm -f "$out"; return 1; }
+  # Poll for the file: `open -W` doesn't reliably block on this fast-exiting LSUIElement app.
+  while [ $i -lt 40 ]; do [ -s "$out" ] && break; sleep 0.15; i=$((i+1)); done
+  [ -s "$out" ] || { rm -f "$out"; return 1; }
+  json="$(cat "$out")"; rm -f "$out"
+  case "$json" in
+    '['*) printf '%s' "$json"; return 0;;   # array of events
+    *)    return 1;;                          # {"error":...} or unexpected -> denied
+  esac
+}
+
 cmd_calendar() { # events from ALL Apple Calendar accounts via EventKit (no app launch). arg: span days (default 1)
   [ "$(uname)" = "Darwin" ] || die "twin calendar needs macOS"
-  command -v swift >/dev/null 2>&1 || die "twin calendar needs swift (Xcode Command Line Tools)"
-  swift "$SELF/twin-cal.swift" "${1:-1}"
+  local days="${1:-1}" json
+  # Primary path: TCC-correct read through the app bundle (works under launchd/briefings).
+  if json="$(cal_read_json "$days")" && command -v python3 >/dev/null 2>&1; then
+    TWIN_CAL_JSON="$json" python3 - <<'PY'
+import json, os
+from datetime import datetime
+data = json.loads(os.environ["TWIN_CAL_JSON"])
+seen, rows = set(), []
+for e in data:
+    key = (e.get("title"), e.get("start"))
+    if key in seen:
+        continue
+    seen.add(key)
+    if e.get("allDay"):
+        when = "all-day    "
+    else:
+        try:
+            when = datetime.fromisoformat(e["start"].replace("Z", "+00:00")).astimezone().strftime("%a %b %-d %H:%M")
+        except Exception:
+            when = e.get("start", "")
+    rows.append(f"{when}  |  {e.get('title', '(untitled)')}  [{e.get('calendar', '')}]")
+print("\n".join(rows) if rows else "(no events in range)")
+PY
+    return 0
+  fi
+  # Fallback: direct swift (an interactive terminal that holds its own Calendar TCC grant).
+  if command -v swift >/dev/null 2>&1 && swift "$SELF/twin-cal.swift" "$days" 2>/dev/null; then
+    return 0
+  fi
+  echo "Calendar access denied"   # signals the AGENDA skill to fall back to the google-calendar MCP
 }
 
 cmd_reminders() { # open reminders via EventKit (no app launch); fall back to osascript if not permitted
@@ -624,7 +674,7 @@ cmd_doctor() { # health check: deps, permissions, schedule, hooks, sync
     echo "Life-OS (macOS)"
     command -v swift >/dev/null 2>&1 && printf "$ok swift (calendar/reminders reader)\n" || printf "$warn swift missing (no EventKit calendar/reminders)\n"
     if swift "$SELF/twin-rem.swift" list >/dev/null 2>&1; then printf "$ok Reminders access granted\n"; else printf "$warn Reminders access denied (System Settings > Privacy > Reminders)\n"; fi
-    if swift "$SELF/twin-cal.swift" 1 >/dev/null 2>&1; then printf "$ok Calendar access granted\n"; else printf "$warn Calendar access denied — grant your terminal app in System Settings > Privacy > Calendars\n"; fi
+    if cal_read_json 1 >/dev/null 2>&1; then printf "$ok Calendar access granted (via TwinCal.app)\n"; else printf "$warn Calendar read failed — build the bundle (bin/build-twin-cal.sh) or grant Calendars in System Settings > Privacy\n"; fi
   fi
 
   echo "Optional"
