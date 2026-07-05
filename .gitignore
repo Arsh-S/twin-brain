@@ -33,6 +33,9 @@ app/tsconfig.tsbuildinfo
 # menu bar app: built/signed bundle (compile locally with `twin bar build`)
 bin/TwinBar.app/
 
+# calendar reader: built/signed bundle (compile locally with bin/build-twin-cal.sh)
+bin/TwinCal.app/
+
 # python bytecode
 bin/__pycache__/
 __pycache__/
