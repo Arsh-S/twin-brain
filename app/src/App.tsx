@@ -170,7 +170,7 @@ export default function App() {
 
   // ---- live clock (drives "now"-aware schedule + header time) ----
   useEffect(() => {
-    const id = setInterval(() => setNowMs(Date.now()), 30000)
+    const id = setInterval(() => setNowMs(Date.now()), 1000)
     return () => clearInterval(id)
   }, [])
 
@@ -197,7 +197,9 @@ export default function App() {
   const reloadActivity = useCallback(async () => { try { mergeLive({ activity: (await api.activity()).activity }) } catch { /* */ } }, [mergeLive])
   const reloadRegistry = useCallback(async () => { try { mergeLive({ registry: (await api.registry()).registry }) } catch { /* */ } }, [mergeLive])
   const reloadDoctor = useCallback(async () => { try { mergeLive({ doctor: (await api.doctor()).groups }) } catch { /* */ } }, [mergeLive])
+  const reloadCalendar = useCallback(async () => { try { const c = await api.calendar(7); mergeLive({ calOk: c.ok, calEvents: c.events || [] }) } catch { /* */ } }, [mergeLive])
   const reloadToday = useCallback(async () => { try { mergeLive({ today: await api.today() }) } catch { /* */ } }, [mergeLive])
+  const reloadHealth = useCallback(async () => { try { mergeLive({ health: await api.health() }) } catch { /* */ } }, [mergeLive])
 
   useEffect(() => {
     let alive = true
@@ -232,6 +234,15 @@ export default function App() {
     })()
     return () => { alive = false }
   }, [])
+
+  // ---- poll cheap live data every 60s (Apple reminders, calendar, captures, activity, status).
+  //      These are local/system reads only — never the Claude-code jobs (ask/job), which stay manual. ----
+  useEffect(() => {
+    const id = setInterval(() => {
+      reloadReminders(); reloadCalendar(); reloadCaptures(); reloadActivity(); reloadStatus(); reloadToday(); reloadHealth()
+    }, 60000)
+    return () => clearInterval(id)
+  }, [reloadReminders, reloadCalendar, reloadCaptures, reloadActivity, reloadStatus, reloadToday, reloadHealth])
 
   // ---- load wiki page when selection changes ----
   useEffect(() => {
@@ -357,9 +368,8 @@ export default function App() {
     await Promise.all([reloadReminders(), reloadActivity()])
   }, [reloadReminders, reloadActivity])
 
-  // ---- priorities ----
-  const setPriority = useCallback((i: number, v: string) => update(p => { const arr = [...p.prioritiesDraft]; arr[i] = v; return { prioritiesDraft: arr } }), [update])
-  const savePriorities = useCallback(async () => { await api.setPriorities(s.prioritiesDraft) }, [s.prioritiesDraft])
+  // priorities are now derived from reminders (see vm.topFocus); the manual top-3 editor was removed.
+  // s.prioritiesDraft + api.setPriorities remain wired (profile.md read) as optional background only.
 
   // ---- registry ----
   const setProjStatus = useCallback(async (path: string, status: string, name?: string) => {
@@ -523,23 +533,27 @@ export default function App() {
                   <button className="hov-surface2" onClick={() => runMaint('agenda')} style={css('display:inline-flex;align-items:center;gap:7px;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:var(--radius-sm);padding:8px 13px;font-size:12.5px;font-weight:600;cursor:pointer;box-shadow:var(--shadow)')}>↻ Regenerate briefing</button>
                 </div>
 
-                {/* Priorities */}
+                {/* Top focus — auto-derived from your reminders (due-date first, priority-aware) */}
                 <div style={css('background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);padding:16px 18px;margin-bottom:16px')}>
                   <div style={css('display:flex;align-items:center;justify-content:space-between;margin-bottom:10px')}>
-                    <div style={css('font-family:var(--font-mono);font-size:10.5px;letter-spacing:.16em;text-transform:uppercase;color:var(--text-3)')}>Priorities now</div>
-                    <div style={css('font-size:11px;color:var(--text-3)')}>Saved to profile.md · ranks every briefing</div>
+                    <div style={css('font-family:var(--font-mono);font-size:10.5px;letter-spacing:.16em;text-transform:uppercase;color:var(--text-3)')}>Top focus</div>
+                    <div style={css('font-size:11px;color:var(--text-3)')}>From your reminders · due date + priority</div>
                   </div>
-                  <div style={css('display:flex;flex-direction:column;gap:8px')}>
-                    {s.prioritiesDraft.map((v, i) => (
-                      <div key={i} style={css('display:flex;align-items:center;gap:11px')}>
-                        <span style={css('font-family:var(--font-display);font-size:15px;font-weight:600;color:var(--accent);width:14px')}>{i + 1}</span>
-                        <input className="foc-accent" value={v} onChange={e => setPriority(i, e.target.value)} onBlur={savePriorities}
-                          onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }}
-                          placeholder={i === 0 ? 'Your #1 focus this week…' : i === 1 ? 'Second priority…' : 'Third priority…'}
-                          style={css('flex:1;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius-sm);padding:8px 11px;font-size:13.5px')} />
-                      </div>
-                    ))}
-                  </div>
+                  {live.loading ? <Loading label="Ranking reminders…" pad={8} /> : vm.topFocus.length === 0 ? (
+                    <div style={css('font-size:13.5px;color:var(--text-3)')}>No open reminders — you're clear.</div>
+                  ) : (
+                    <div style={css('display:flex;flex-direction:column;gap:8px')}>
+                      {vm.topFocus.map((f, i) => (
+                        <div key={f.title} className="hov-surface2" onClick={() => completeReminder(f.title)} title="Click to complete"
+                          style={css('display:flex;align-items:center;gap:11px;padding:5px 4px;border-radius:6px;cursor:pointer')}>
+                          <span style={css('font-family:var(--font-display);font-size:15px;font-weight:600;color:var(--accent);width:14px;flex:0 0 auto')}>{i + 1}</span>
+                          <span style={css('flex:1;min-width:0;font-size:14px;overflow-wrap:anywhere')}>{f.title}</span>
+                          <span style={css('font-family:var(--font-mono);font-size:10px;color:var(--text-3);flex:0 0 auto')}>{f.list}</span>
+                          {f.due ? <span style={css(`font-family:var(--font-mono);font-size:10.5px;padding:1px 8px;border-radius:100px;flex:0 0 auto;color:${f.overdue ? 'var(--warn)' : f.today ? 'var(--accent)' : 'var(--text-3)'};background:${f.overdue ? 'color-mix(in oklab,var(--warn) 14%,var(--surface))' : f.today ? 'var(--accent-weak)' : 'var(--surface-2)'}`)}>{f.due}</span> : null}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 <div style={css(`display:grid;grid-template-columns:${todayCols};gap:16px;align-items:start`)}>
@@ -1238,14 +1252,33 @@ function buildVM(s: UiState, live: Live, nowMs: number) {
     ongoing: !e.allDay && e.sd.getTime() <= nowMs && e.ed.getTime() > nowMs,
   }))
 
+  // reminder ranking — due-date-first, priority-aware. This drives the "Top focus" card and
+  // the "most important" headline (replaces the old manual top-3 priorities).
+  type RankReminder = Reminder & { dueISO?: string | null; priority?: number }
+  const pad2 = (n: number) => String(n).padStart(2, '0')
+  const todayISO = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`
+  const priRank = (p?: number) => (p == null || p === 0) ? 99 : p  // Apple: 1 high…9 low, 0 none last
+  const rankedReminders = (live.reminders as RankReminder[]).map(r => {
+    const iso = r.dueISO || null
+    const bucket = iso ? (iso < todayISO ? 0 : iso === todayISO ? 1 : 2) : 3  // overdue<today<upcoming<undated
+    return { r, iso, bucket, pri: priRank(r.priority) }
+  }).sort((a, b) =>
+    a.bucket - b.bucket
+    || (a.iso && b.iso ? a.iso.localeCompare(b.iso) : 0)  // within dated buckets: soonest/most-overdue first
+    || a.pri - b.pri                                       // then Apple native priority
+  ).map(x => x.r)
+  const dueTag = (r: RankReminder) => r.dueISO ? (r.dueISO < todayISO ? 'overdue' : r.dueISO === todayISO ? 'today' : (r.due || '')) : ''
+  const topFocus = rankedReminders.slice(0, 3).map(r => ({
+    title: r.title, list: r.list, due: dueTag(r),
+    overdue: !!(r.dueISO && r.dueISO < todayISO), today: r.dueISO === todayISO,
+  }))
+
   // most important — a spoken plan for the day, time-aware (skip events that already ended)
   const dot = (t: string) => /[.!?]$/.test(t.trim()) ? t.trim() : t.trim() + '.'
+  const inline = (t: string) => t.trim().replace(/[.!?]+$/, '')
   const list = (xs: string[]) => xs.length <= 1 ? (xs[0] || '') : xs.slice(0, -1).join(', ') + ' and ' + xs[xs.length - 1]
-  const pris = s.prioritiesDraft.map(p => p.trim()).filter(Boolean)
-  const topPri = pris[0]
   const ongoing = todayEvents.find(e => e.ongoing)
   const upcoming = todayEvents.filter(e => e.timeLabel !== 'all-day' && !e.ended && !e.ongoing)
-  const dueNow = live.reminders.filter(r => r.due && /today|overdue|due/i.test(r.due)).map(r => r.title)
 
   const hour = new Date(nowMs).getHours()
   const greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening'
@@ -1266,20 +1299,20 @@ function buildVM(s: UiState, live: Live, nowMs: number) {
     parts.push(`${greeting}. You've no more commitments on the calendar today, so the day is yours to drive`)
   }
 
-  // priorities: what actually matters
-  if (topPri) {
-    parts.push(`The thing that matters most is ${dot(topPri)}`)
-    if (pris.length > 1) parts.push(`Keep ${dot(list(pris.slice(1)))} in view behind it`)
+  // priorities now come from ranked reminders (due-date-first), not a manual top-3
+  const top = rankedReminders[0]
+  if (top) {
+    const tag = top.dueISO && top.dueISO < todayISO ? ' — overdue' : top.dueISO === todayISO ? ' — due today' : ''
+    parts.push(`Top of the list is ${inline(top.title)}${tag}`)
+    const others = rankedReminders.slice(1, 3).map(r => inline(r.title))
+    if (others.length) parts.push(`then ${list(others)}`)
   }
 
-  // reminders due
-  if (dueNow.length) parts.push(`Don't let the day end without ${dot(list(dueNow))}`)
-
-  if (!topPri && !upcoming.length && !ongoing && !dueNow.length) {
-    parts.push('Nothing scheduled and no priorities set — add your top 3 above so briefings can rank against them')
+  if (!top && !upcoming.length && !ongoing) {
+    parts.push("Nothing scheduled and no open reminders — you're clear. Capture what's next or enjoy the space")
   }
 
-  const mostImportant = parts.join(' ')
+  const mostImportant = parts.map(dot).join(' ')
 
   // project pulse from wiki projects
   const projDom = live.wikiTree.find(d => d.key === 'projects')
@@ -1349,7 +1382,7 @@ function buildVM(s: UiState, live: Live, nowMs: number) {
 
   return {
     hOk, hCards, hBaselines, hBars, hSignals, hPatterns, hDays, hLatestDate, hMaxLabel: hnum(hMaxSteps, 0),
-    nav, reminderGroups, openCount, capturesAll, wikiDomains,
+    nav, reminderGroups, openCount, capturesAll, wikiDomains, topFocus,
     week, calList, calSelLabel, todayEvents, mostImportant, pulse, maintCards, doctorGroups,
     registry: live.registry, activity, jobsActive: s.jobs.length > 0, jobCount: s.jobs.length + ' running',
     syncing, syncLabel: syncing ? 'syncing…' : 'sync',
