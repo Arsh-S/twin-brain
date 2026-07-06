@@ -46,7 +46,7 @@ mkdir -p "$TWIN_DIR"/{bin,config,skills,reports,docs,generated} \
          "$TWIN_DIR"/wiki/{people,concepts,projects,personal,learning,maps}
 
 cp "$REPO/skills/"*.md "$TWIN_DIR/skills/"
-cp "$REPO/bin/"* "$TWIN_DIR/bin/"; chmod +x "$TWIN_DIR/bin/twin"   # twin CLI + Swift EventKit helpers
+cp -R "$REPO/bin/"* "$TWIN_DIR/bin/"; chmod +x "$TWIN_DIR/bin/twin"   # twin CLI + Swift EventKit helpers (-R: tolerate built .app/__pycache__ dirs)
 
 # optional web UI (run with `twin app`); copy source, never the deps/build output
 if [ -d "$REPO/app" ]; then
@@ -141,8 +141,20 @@ if [ -n "$BINDIR" ]; then
   ln -sf "$TWIN_DIR/bin/twin" "$BINDIR/twin"
   say "Linked CLI: $BINDIR/twin"
 else
-  say "Could not find a writable PATH dir. Add this to your shell profile:"
-  echo "    export PATH=\"$TWIN_DIR/bin:\$PATH\""
+  # No writable dir on PATH (common on fresh Linux): wire PATH via shell rc files instead.
+  EXPORT_LINE="export PATH=\"$TWIN_DIR/bin:\$PATH\""
+  added=""
+  for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
+    [ -f "$rc" ] || continue
+    grep -qF "$TWIN_DIR/bin" "$rc" || printf '\n# twin CLI\n%s\n' "$EXPORT_LINE" >> "$rc"
+    added="$added ${rc##*/}"
+  done
+  if [ -z "$added" ]; then
+    rc="$HOME/.$(basename "${SHELL:-bash}")rc"
+    printf '\n# twin CLI\n%s\n' "$EXPORT_LINE" >> "$rc"
+    added=" ${rc##*/}"
+  fi
+  say "Added twin to PATH via$added — restart your shell or run: source ~/${added# }"
 fi
 
 # --- 4. Claude Code hooks ---
@@ -201,8 +213,17 @@ if [ "$WITH_SKILLS" = "1" ]; then
 fi
 
 # --- 7. git init the vault ---
-if [ ! -d "$TWIN_DIR/.git" ]; then
-  ( cd "$TWIN_DIR" && git init -q && git add -A && git -c commit.gpgsign=false commit -q -m "twin: init vault" )
+[ -d "$TWIN_DIR/.git" ] || git -C "$TWIN_DIR" init -q
+# Commit whenever the repo has no commits yet (covers fresh installs AND recovery
+# from a previous run that failed here). Fresh machines often have no git identity,
+# so fall back to a repo-local one rather than dying on git's "who are you" error.
+if ! git -C "$TWIN_DIR" rev-parse -q --verify HEAD >/dev/null 2>&1; then
+  (
+    cd "$TWIN_DIR"
+    git config user.name  >/dev/null 2>&1 || git config user.name  "twin"
+    git config user.email >/dev/null 2>&1 || git config user.email "twin@localhost"
+    git add -A && git -c commit.gpgsign=false commit -q -m "twin: init vault"
+  )
   say "Initialized git in $TWIN_DIR (push to your own PRIVATE remote when ready)"
 fi
 

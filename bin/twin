@@ -130,7 +130,7 @@ cmd_capture() {
     } > "$note"
     logline "capture | source=$source${project:+ project=$project} image -> ${note#$TWIN_DIR/}"
     echo "captured -> ${note#$TWIN_DIR/}"
-    [ -n "$ingest" ] && cmd_ingest "$note"
+    [ -z "$ingest" ] || cmd_ingest "$note"
     return 0
   fi
 
@@ -154,7 +154,9 @@ cmd_capture() {
   } > "$f"
   logline "capture | source=$source${project:+ project=$project} -> ${f#$TWIN_DIR/}"
   echo "captured -> ${f#$TWIN_DIR/}"
-  [ -n "$ingest" ] && cmd_ingest "$f"
+  # NB: don't end on `[ -n .. ] && ..` — an empty $ingest would return 1 and,
+  # under set -e, kill the caller (onboard died right after "1/3 capture").
+  [ -z "$ingest" ] || cmd_ingest "$f"
 }
 
 cmd_ingest() {
