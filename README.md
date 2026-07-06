@@ -15,7 +15,7 @@ things. An agent that lives your life with you.
 &nbsp;![Platform: macOS / Unix](https://img.shields.io/badge/platform-macOS%20%C2%B7%20Unix-8fb3d9)
 &nbsp;![Storage: Markdown + git](https://img.shields.io/badge/storage-Markdown%20%2B%20git-86ab7c)
 
-![twin system diagram](docs/twin-system.png)
+![The twin desktop app, Today dashboard](docs/twin-app-home.png)
 
 </div>
 
@@ -128,10 +128,8 @@ twin status
 EventKit or claude, so the **Vite dev server doubles as the backend**: every `/api/*` request shells
 out to the `twin` CLI, the Swift EventKit helpers, or the vault files. Nothing extra to deploy.
 
-![twin web app, Today screen](docs/twin-app-home.png)
-
 Nine screens (Today, Capture, Ask, Wiki, Tasks, Calendar, Health, Maintain, Settings) reachable with
-**Option + 1 to 9**, in a light or dark theme.
+**Option + 1 to 9**, in a light or dark theme (the dashboard above is the Today screen).
 
 <details>
 <summary><b>Menu bar app</b> (macOS)</summary>
