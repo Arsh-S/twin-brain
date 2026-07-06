@@ -206,7 +206,12 @@ fi
 # --- 6. optional: obsidian skills + defuddle ---
 if [ "$WITH_SKILLS" = "1" ]; then
   say "Installing kepano/obsidian-skills + defuddle"
-  command -v npm >/dev/null 2>&1 && npm install -g defuddle || echo "   (npm not found; skip defuddle)"
+  if command -v npm >/dev/null 2>&1; then
+    npm install -g defuddle 2>/dev/null \
+      || echo "   (defuddle install failed — global npm may need sudo: 'sudo npm install -g defuddle')"
+  else
+    echo "   (npm not found; skip defuddle)"
+  fi
   tmp="$(mktemp -d)"; git clone --depth 1 -q https://github.com/kepano/obsidian-skills "$tmp" 2>/dev/null \
     && mkdir -p "$HOME/.claude/skills" && cp -R "$tmp/skills/"* "$HOME/.claude/skills/" \
     && echo "   installed obsidian-skills" || echo "   (could not fetch obsidian-skills)"
