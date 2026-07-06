@@ -22,6 +22,24 @@ export interface Health {
   coach?: { line: string; signals: HealthSignal[] }; patterns?: string[]
 }
 
+export interface Weather { ok: boolean; tempF: number; hiF: number; loF: number; code: number; isDay: boolean; desc: string; label: string }
+
+// WMO weather-code to a natural lowercase phrase (for prose) + Title-case label (for the chip).
+function wmoDesc(code: number): string {
+  if (code === 0) return 'clear'
+  if (code === 1) return 'mostly clear'
+  if (code === 2) return 'partly cloudy'
+  if (code === 3) return 'overcast'
+  if (code === 45 || code === 48) return 'foggy'
+  if (code >= 51 && code <= 57) return 'drizzly'
+  if (code >= 61 && code <= 67) return 'rainy'
+  if (code >= 71 && code <= 77) return 'snowy'
+  if (code >= 80 && code <= 82) return 'showery'
+  if (code >= 85 && code <= 86) return 'snowy'
+  if (code >= 95) return 'stormy'
+  return 'mild'
+}
+
 async function getJSON<T>(path: string): Promise<T> {
   const r = await fetch('/api/' + path)
   if (!r.ok) throw new Error('GET ' + path + ' → ' + r.status)
@@ -48,6 +66,27 @@ export const api = {
   doctor: () => getJSON<{ groups: DoctorGroup[] }>('doctor'),
   calendar: (days = 7) => getJSON<{ ok: boolean; events: CalEvent[]; error?: string }>('calendar?days=' + days),
   search: (q: string) => getJSON<{ ok: boolean; output: string }>('search?q=' + encodeURIComponent(q)),
+
+  // Weather comes straight from Open-Meteo (free, no key, CORS-open). Location defaults to
+  // New York City by default; change LAT/LON to your own location.
+  weather: async (): Promise<Weather> => {
+    const LAT = 40.7128, LON = -74.0060
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${LAT}&longitude=${LON}&current=temperature_2m,weather_code,is_day&daily=temperature_2m_max,temperature_2m_min&temperature_unit=fahrenheit&timezone=auto&forecast_days=1`
+    try {
+      const r = await fetch(url)
+      if (!r.ok) throw new Error('weather ' + r.status)
+      const d = await r.json()
+      const code = d.current?.weather_code ?? 0
+      const desc = wmoDesc(code)
+      return {
+        ok: true, code, isDay: !!d.current?.is_day, desc,
+        label: desc.charAt(0).toUpperCase() + desc.slice(1),
+        tempF: Math.round(d.current?.temperature_2m ?? 0),
+        hiF: Math.round(d.daily?.temperature_2m_max?.[0] ?? 0),
+        loF: Math.round(d.daily?.temperature_2m_min?.[0] ?? 0),
+      }
+    } catch { return { ok: false, code: -1, isDay: true, desc: '', label: '', tempF: 0, hiF: 0, loF: 0 } }
+  },
 
   capture: (text: string) => postJSON<{ ok: boolean; output: string }>('capture', { text }),
   reminderAdd: (title: string, due = '', list = '') => postJSON<{ ok: boolean; error?: string }>('reminder', { action: 'add', title, due, list }),

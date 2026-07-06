@@ -5,7 +5,7 @@ import type { CSSProperties } from 'react'
  * Lets us port the design's inline `style="..."` strings near-verbatim,
  * keeping the recreation pixel-perfect. Splits on `;`, then on the first
  * `:` of each declaration (CSS values in this design never contain a bare
- * colon — color-mix/var/gradients keep theirs inside parens).
+ * colon, color-mix/var/gradients keep theirs inside parens).
  */
 export function css(decl: string): CSSProperties {
   const out: Record<string, string | number> = {}
@@ -18,7 +18,7 @@ export function css(decl: string): CSSProperties {
     const value = part.slice(i + 1).trim()
     if (!prop) continue
     if (prop.startsWith('--')) {
-      out[prop] = value // CSS custom property — keep as-is
+      out[prop] = value // CSS custom property, keep as-is
     } else {
       out[kebabToCamel(prop)] = value
     }

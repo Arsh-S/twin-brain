@@ -1,16 +1,76 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ChangeEvent, DragEvent } from 'react'
+import type { ChangeEvent, DragEvent, ReactNode } from 'react'
 import { css } from './css'
 import { applyTheme } from './theme'
 import { api } from './api'
-import type { Activity, CalEvent, Capture, DoctorGroup, Finding, Health, RegistryEntry, Reminder, Today, WikiPage, WikiTreeDomain } from './api'
+import type { Activity, CalEvent, Capture, DoctorGroup, Finding, Health, RegistryEntry, Reminder, Today, Weather, WikiPage, WikiTreeDomain } from './api'
 import type { Direction, Mode, Screen } from './types'
 import { Loading, MarkText, Spinner } from './ui'
+import {
+  LogoMark, SCREEN_ICON, IconMoon, IconSun, IconSync, IconRefresh, IconScout, IconCalendar,
+  IconTasks, IconInbox, IconHealth, IconMenu, IconPlus, IconArrow, IconEdit, IconTrash, IconCheck,
+  IconCapture, IconAsk, IconWiki, IconMaintain, IconSettings,
+} from './icons'
 
 const SCREENS: Screen[] = ['today', 'capture', 'ask', 'wiki', 'tasks', 'calendar', 'health', 'maintain', 'settings']
 let JOB_SEQ = 1
 const PREFS_KEY = 'twin.prefs.v1'
-const DEFAULT_ACCENT = '#2E8C58'
+const DEFAULT_ACCENT = '#86ab7c'
+
+// tone → CSS token color (drives the color-coded accent system across the app)
+const TONE: Record<string, string> = {
+  accent: 'var(--accent)', clay: 'var(--clay)', amber: 'var(--amber)', sky: 'var(--sky)',
+  text: 'var(--text)', 't2': 'var(--text-2)', t3: 'var(--text-3)', warn: 'var(--warn)',
+}
+const TONE_WEAK: Record<string, string> = {
+  accent: 'var(--accent-weak)', clay: 'var(--clay-weak)', amber: 'var(--amber-weak)', sky: 'var(--sky-weak)', warn: 'var(--warn-weak)',
+}
+
+/** Mono, letter-spaced, uppercase micro-label, optionally icon-led and tone-colored. */
+function Eyebrow({ children, tone = 't3', icon }: { children: ReactNode; tone?: string; icon?: ReactNode }) {
+  return (
+    <div style={css(`display:flex;align-items:center;gap:7px;font-family:var(--font-mono);font-size:10.5px;letter-spacing:.16em;text-transform:uppercase;color:${TONE[tone] || 'var(--text-3)'}`)}>
+      {icon}<span>{children}</span>
+    </div>
+  )
+}
+
+/** Surface card with the shared radius/border/shadow. */
+function Card({ children, style = '', tone, className }: { children: ReactNode; style?: string; tone?: string; className?: string }) {
+  const edge = tone ? `border-left:3px solid ${TONE[tone]};` : ''
+  return (
+    <div className={className} style={css(`background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);${edge}${style}`)}>{children}</div>
+  )
+}
+
+/**
+ * Prep an engine answer for the UI: convert wiki file paths (…/wiki/domain/name.md)
+ * into clickable [[name]] wikilinks (MarkText routes those to selectPage), and drop
+ * em/en dashes so answers match the app's no-dash house style.
+ */
+function prepAnswer(text: string): string {
+  return text
+    .replace(/^[^\S\n]*Warning:.*(?:\n|$)/gim, '')            // strip CLI stdin warnings
+    .replace(/\S*\/wiki\/\S*?([A-Za-z0-9._-]+)\.md/g, '[[$1]]') // wiki paths -> clickable links
+    .replace(/ *[—–] */g, ', ')                               // no em/en dashes
+    .replace(/^\s+/, '')                                       // trim leading blank lines
+}
+
+/** Icon + serif title + optional sub and right-aligned action, one look for every screen. */
+function ScreenHeader({ icon, title, sub, tone = 'accent', action }: { icon: ReactNode; title: string; sub?: ReactNode; tone?: string; action?: ReactNode }) {
+  return (
+    <div style={css('display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:22px')}>
+      <div style={css('display:flex;align-items:center;gap:13px')}>
+        <div style={css(`display:grid;place-items:center;width:40px;height:40px;border-radius:12px;flex:0 0 auto;background:${TONE_WEAK[tone] || 'var(--accent-weak)'};color:${TONE[tone] || 'var(--accent)'};border:1px solid var(--border)`)}>{icon}</div>
+        <div>
+          <div style={css('font-family:var(--font-display);font-weight:600;font-size:29px;line-height:1;letter-spacing:-.02em')}>{title}</div>
+          {sub ? <div style={css('font-size:12.5px;color:var(--text-2);margin-top:6px')}>{sub}</div> : null}
+        </div>
+      </div>
+      {action}
+    </div>
+  )
+}
 
 interface Job { id: number; label: string; note: string }
 interface AskMsg { role: 'user' | 'assistant'; text: string }
@@ -59,13 +119,14 @@ interface Live {
   calEvents: CalEvent[]
   today: Today | null
   health: Health | null
+  weather: Weather | null
 }
 
 const EMPTY_LIVE: Live = {
   loading: true,
   status: { inbox: 0, chats: 0, pages: 0, tracked: 0 },
   captures: [], reminders: [], lists: [], activity: [], wikiTree: [], page: null,
-  registry: [], config: '{}', doctor: [], calOk: false, calEvents: [], today: null, health: null,
+  registry: [], config: '{}', doctor: [], calOk: false, calEvents: [], today: null, health: null, weather: null,
 }
 
 function loadPrefs(): { mode: Mode; direction: Direction; accent: string; screen: Screen } {
@@ -174,7 +235,7 @@ export default function App() {
     return () => clearInterval(id)
   }, [])
 
-  // ---- keyboard ⌥ 1–8 ----
+  // ---- keyboard ⌥ 1-8 ----
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!e.altKey) return
@@ -200,6 +261,7 @@ export default function App() {
   const reloadCalendar = useCallback(async () => { try { const c = await api.calendar(7); mergeLive({ calOk: c.ok, calEvents: c.events || [] }) } catch { /* */ } }, [mergeLive])
   const reloadToday = useCallback(async () => { try { mergeLive({ today: await api.today() }) } catch { /* */ } }, [mergeLive])
   const reloadHealth = useCallback(async () => { try { mergeLive({ health: await api.health() }) } catch { /* */ } }, [mergeLive])
+  const reloadWeather = useCallback(async () => { try { mergeLive({ weather: await api.weather() }) } catch { /* */ } }, [mergeLive])
 
   useEffect(() => {
     let alive = true
@@ -219,6 +281,7 @@ export default function App() {
         api.today().catch(() => null as Today | null),
         api.health().catch(() => null as Health | null),
       ])
+      reloadWeather()
       if (!alive) return
       // pick a sensible default wiki page
       let first: string | null = null
@@ -227,7 +290,7 @@ export default function App() {
       setLive({
         loading: false, status, captures: caps.captures, reminders: rems.reminders || [], lists: lst.lists || [], activity: act.activity,
         wikiTree: tree.domains, page: null, registry: reg.registry, config: cfg.config, doctor: doc.groups,
-        calOk: cal.ok, calEvents: cal.events || [], today: tday, health: hlth,
+        calOk: cal.ok, calEvents: cal.events || [], today: tday, health: hlth, weather: null,
       })
       const defaultList = (lst.lists || []).find(l => l !== 'Reminders') || (lst.lists || [])[0] || ''
       setS(prev => ({ ...prev, prioritiesDraft: prof.priorities, currentPage: prev.currentPage ?? first, addList: prev.addList || defaultList }))
@@ -236,13 +299,13 @@ export default function App() {
   }, [])
 
   // ---- poll cheap live data every 60s (Apple reminders, calendar, captures, activity, status).
-  //      These are local/system reads only — never the Claude-code jobs (ask/job), which stay manual. ----
+  //      These are local/system reads only, never the Claude-code jobs (ask/job), which stay manual. ----
   useEffect(() => {
     const id = setInterval(() => {
-      reloadReminders(); reloadCalendar(); reloadCaptures(); reloadActivity(); reloadStatus(); reloadToday(); reloadHealth()
+      reloadReminders(); reloadCalendar(); reloadCaptures(); reloadActivity(); reloadStatus(); reloadToday(); reloadHealth(); reloadWeather()
     }, 60000)
     return () => clearInterval(id)
-  }, [reloadReminders, reloadCalendar, reloadCaptures, reloadActivity, reloadStatus, reloadToday, reloadHealth])
+  }, [reloadReminders, reloadCalendar, reloadCaptures, reloadActivity, reloadStatus, reloadToday, reloadHealth, reloadWeather])
 
   // ---- load wiki page when selection changes ----
   useEffect(() => {
@@ -416,7 +479,7 @@ export default function App() {
   const today = new Date(nowMs)
 
   return (
-    <div ref={rootRef} className="tw-themed" onDragEnter={onDragEnter} onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop} style={css('--bg:#EFEBE0;--panel:#E7E2D5;--surface:#FCFBF6;--surface-2:#F1EDE2;--text:#2A2823;--text-2:#6A655A;--text-3:#938E80;--border:#DCD6C7;--warn:#B0703A;--accent:#2E8C58;--accent-fg:#FBFAF5;--accent-weak:color-mix(in oklab,#2E8C58 16%,#FCFBF6);--radius:12px;--radius-sm:8px;--shadow:0 1px 2px rgba(42,40,35,.05),0 8px 24px -12px rgba(42,40,35,.18);--row-pad:11px;--font-display:\'Newsreader\',Georgia,serif;--font-ui:\'Hanken Grotesk\',system-ui,sans-serif;--font-mono:\'JetBrains Mono\',ui-monospace,monospace;background:#EFEBE0;color:#2A2823;font-family:var(--font-ui);height:100vh;display:flex;flex-direction:column;overflow:hidden;font-size:14px;-webkit-font-smoothing:antialiased')}>
+    <div ref={rootRef} className="tw-themed tw-grain" onDragEnter={onDragEnter} onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop} style={css("--bg:#08090a;--panel:#0c0d0f;--surface:#101114;--surface-2:#17191d;--text:#f7f6f3;--text-2:#9b9a94;--text-3:#64645f;--border:#212327;--accent:#86ab7c;--accent-fg:#0a0b0c;--clay:#d97757;--amber:#e6b566;--sky:#8fb3d9;--warn:#d97757;--radius:14px;--radius-sm:9px;--font-display:'Instrument Serif',Georgia,serif;--font-ui:'Geist',system-ui,sans-serif;--font-mono:'JetBrains Mono',ui-monospace,monospace;background:var(--bg);color:var(--text);font-family:var(--font-ui);height:100vh;display:flex;flex-direction:column;overflow:hidden;font-size:14px;letter-spacing:-.005em")}>
 
       <input ref={fileInputRef} type="file" multiple onChange={onFilePick} style={{ display: 'none' }} aria-hidden="true" />
 
@@ -431,32 +494,30 @@ export default function App() {
       )}
 
       {/* TOPBAR */}
-      <div style={css(`display:flex;align-items:center;gap:${compactBar ? 9 : 16}px;height:52px;flex:0 0 52px;padding:0 ${compactBar ? 10 : 16}px;background:var(--panel);border-bottom:1px solid var(--border);z-index:5`)}>
-        <div style={css(`display:flex;align-items:center;gap:9px;${sideZone}`)}>
+      <div style={css(`display:flex;align-items:center;gap:${compactBar ? 9 : 16}px;height:58px;flex:0 0 58px;padding:0 ${compactBar ? 10 : 18}px;background:var(--panel);border-bottom:1px solid var(--border);z-index:5`)}>
+        <div style={css(`display:flex;align-items:center;gap:10px;${sideZone}`)}>
           {mobile && (
-            <button className="hov-surface2" onClick={() => setDrawerOpen(o => !o)} title="Menu" aria-label="Open navigation" aria-expanded={drawerOpen} style={css('width:32px;height:32px;flex:0 0 auto;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;background:transparent;border:1px solid var(--border);border-radius:var(--radius-sm);cursor:pointer')}>
-              <span style={css('width:14px;height:1.5px;background:var(--text-2);border-radius:2px')} />
-              <span style={css('width:14px;height:1.5px;background:var(--text-2);border-radius:2px')} />
-              <span style={css('width:14px;height:1.5px;background:var(--text-2);border-radius:2px')} />
+            <button className="hov-surface2" onClick={() => setDrawerOpen(o => !o)} title="Menu" aria-label="Open navigation" aria-expanded={drawerOpen} style={css('width:34px;height:34px;flex:0 0 auto;display:grid;place-items:center;background:transparent;border:1px solid var(--border);border-radius:var(--radius-sm);cursor:pointer;color:var(--text-2)')}>
+              <IconMenu size={18} />
             </button>
           )}
-          <span style={css('width:9px;height:9px;border-radius:50%;background:var(--accent);flex:0 0 auto')} />
-          <span style={css("font-family:var(--font-display);font-size:19px;font-weight:600;letter-spacing:-.01em")}>twin</span>
-          {!mobile && (
-            <button className="hov-surface2" onClick={() => runMaint('sync')} title="Sync" aria-label="Sync now" style={css('margin-left:6px;display:flex;align-items:center;gap:5px;background:transparent;border:1px solid var(--border);border-radius:100px;padding:3px 9px;font-size:11px;color:var(--text-2);cursor:pointer;font-family:var(--font-mono)')}>
-              <span style={css(`width:7px;height:7px;border-radius:50%;background:var(--accent);${vm.syncing ? 'animation:tw-pulse 1s ease-in-out infinite' : ''}`)} />{vm.syncLabel}
+          <span style={css('display:grid;place-items:center;width:34px;height:34px;flex:0 0 auto;border-radius:10px;background:var(--surface);border:1px solid var(--border);color:var(--text-3)')}><LogoMark size={22} /></span>
+          <span style={css("font-family:var(--font-mono);font-size:15px;font-weight:500;letter-spacing:-.01em")}>twin</span>
+          {!compactBar && (
+            <button className="hov-line" onClick={() => runMaint('sync')} title="Sync now" aria-label="Sync now" style={css('margin-left:4px;display:flex;align-items:center;gap:6px;background:transparent;border:1px solid var(--border);border-radius:100px;padding:4px 11px;font-size:11px;color:var(--text-2);cursor:pointer;font-family:var(--font-mono)')}>
+              <span style={css(`display:inline-flex;color:var(--accent);${vm.syncing ? 'animation:tw-spin .9s linear infinite' : ''}`)}><IconSync size={12} /></span>{vm.syncLabel}
             </button>
           )}
         </div>
 
         <div style={css('flex:1;min-width:0;display:flex;justify-content:center')}>
-          <div style={css('display:flex;align-items:center;gap:8px;width:100%;max-width:560px;min-width:0;background:var(--surface);border:1px solid var(--border);border-radius:100px;padding:7px 8px 7px 16px;box-shadow:var(--shadow)')}>
-            <span style={css('font-family:var(--font-mono);font-size:12px;color:var(--accent)')}>+</span>
-            <input value={s.captureDraft} onChange={e => patch({ captureDraft: e.target.value })}
+          <div className="foc-within" style={css('display:flex;align-items:center;gap:9px;width:100%;max-width:580px;min-width:0;background:var(--surface);border:1px solid var(--border);border-radius:100px;padding:6px 6px 6px 16px;box-shadow:var(--shadow)')}>
+            <span style={css('display:inline-flex;color:var(--accent);flex:0 0 auto')}><IconPlus size={15} /></span>
+            <input className="foc-accent" value={s.captureDraft} onChange={e => patch({ captureDraft: e.target.value })}
               onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addCapture() } }}
               placeholder="Capture a thought, paste a link, attach a file…"
               style={css('flex:1;min-width:0;border:none;background:transparent;font-size:13.5px')} />
-            <button onClick={addCapture} style={css('background:var(--accent);color:var(--accent-fg);border:none;border-radius:100px;padding:5px 14px;font-size:12.5px;font-weight:600;cursor:pointer')}>Capture ↵</button>
+            <button onClick={addCapture} style={css('display:inline-flex;align-items:center;gap:6px;background:var(--accent);color:var(--accent-fg);border:none;border-radius:100px;padding:6px 15px;font-size:12.5px;font-weight:600;cursor:pointer')}>Capture <span style={css('font-family:var(--font-mono);opacity:.7')}>↵</span></button>
           </div>
         </div>
 
@@ -466,8 +527,8 @@ export default function App() {
               <Spinner /> {vm.jobCount}
             </div>
           )}
-          <button className="hov-surface" onClick={() => patch({ mode: s.mode === 'light' ? 'dark' : 'light' })} title="Toggle theme" aria-label={s.mode === 'light' ? 'Switch to dark mode' : 'Switch to light mode'} aria-pressed={s.mode === 'dark'} style={css('width:30px;height:30px;flex:0 0 auto;border-radius:50%;border:1px solid var(--border);background:var(--surface-2);cursor:pointer;display:flex;align-items:center;justify-content:center')}>
-            <span style={css(`width:13px;height:13px;border-radius:50%;background:${s.mode === 'dark' ? 'var(--text)' : 'transparent'};border:2px solid var(--text);box-shadow:${s.mode === 'dark' ? 'none' : 'inset -3px -3px 0 0 var(--text)'}`)} />
+          <button className="hov-surface" onClick={() => patch({ mode: s.mode === 'light' ? 'dark' : 'light' })} title="Toggle theme" aria-label={s.mode === 'light' ? 'Switch to dark mode' : 'Switch to light mode'} aria-pressed={s.mode === 'dark'} style={css('width:34px;height:34px;flex:0 0 auto;border-radius:10px;border:1px solid var(--border);background:var(--surface);cursor:pointer;display:grid;place-items:center;color:var(--text-2)')}>
+            {s.mode === 'dark' ? <IconMoon size={16} /> : <IconSun size={16} />}
           </button>
         </div>
       </div>
@@ -483,180 +544,214 @@ export default function App() {
             : `width:${sidebarW}px;flex:0 0 ${sidebarW}px;background:var(--panel);border-right:1px solid var(--border);display:flex;flex-direction:column;padding:12px 10px`
         )}>
           <div style={css('display:flex;flex-direction:column;gap:2px')}>
-            {vm.nav.map(n => (
-              <button key={n.key} className="hov-surface2" onClick={() => { patch({ screen: n.key }); setDrawerOpen(false) }} style={css(n.style)}>
-                <span>{n.label}</span>
-                <span style={css('display:flex;align-items:center;gap:8px')}>
-                  {n.badge ? <span style={css('background:var(--accent);color:var(--accent-fg);font-size:10px;font-weight:700;border-radius:100px;min-width:17px;height:17px;display:inline-flex;align-items:center;justify-content:center;padding:0 5px;font-family:var(--font-mono)')}>{n.badge}</span> : null}
-                  <span style={css('font-family:var(--font-mono);font-size:10px;color:var(--text-3);opacity:.8')}>{n.kbd}</span>
-                </span>
-              </button>
-            ))}
+            {vm.nav.map(n => {
+              const active = s.screen === n.key
+              const Icon = SCREEN_ICON[n.key]
+              return (
+                <button key={n.key} className="hov-surface2" onClick={() => { patch({ screen: n.key }); setDrawerOpen(false) }}
+                  style={css(`display:flex;align-items:center;justify-content:space-between;width:100%;text-align:left;padding:8px 11px;border-radius:var(--radius-sm);border:1px solid ${active ? 'var(--border)' : 'transparent'};background:${active ? 'var(--accent-weak)' : 'transparent'};cursor:pointer;position:relative`)}>
+                  {active ? <span style={css('position:absolute;left:0;top:9px;bottom:9px;width:2.5px;border-radius:0 3px 3px 0;background:var(--accent)')} /> : null}
+                  <span style={css('display:flex;align-items:center;gap:10px;min-width:0')}>
+                    <span style={css(`display:inline-flex;flex:0 0 auto;color:${active ? 'var(--accent)' : 'var(--text-3)'}`)}><Icon size={17} /></span>
+                    <span style={css(`font-size:13.5px;font-weight:${active ? 600 : 500};color:${active ? 'var(--text)' : 'var(--text-2)'}`)}>{n.label}</span>
+                  </span>
+                  <span style={css('display:flex;align-items:center;gap:8px;flex:0 0 auto')}>
+                    {n.badge ? <span style={css('background:var(--accent);color:var(--accent-fg);font-size:10px;font-weight:700;border-radius:100px;min-width:18px;height:18px;display:inline-flex;align-items:center;justify-content:center;padding:0 5px;font-family:var(--font-mono)')}>{n.badge}</span> : null}
+                    <span style={css('font-family:var(--font-mono);font-size:10px;color:var(--text-3);opacity:.7')}>{n.kbd}</span>
+                  </span>
+                </button>
+              )
+            })}
           </div>
 
-          <div style={css('margin-top:18px;padding:0 6px')}>
-            <div style={css('font-family:var(--font-mono);font-size:10px;letter-spacing:.16em;text-transform:uppercase;color:var(--text-3);margin-bottom:9px')}>Status</div>
+          <div style={css('margin-top:18px;padding:0 4px')}>
+            <div style={css('font-family:var(--font-mono);font-size:10px;letter-spacing:.16em;text-transform:uppercase;color:var(--text-3);margin-bottom:9px;padding:0 3px')}>Vault</div>
             <div style={css('display:grid;grid-template-columns:1fr 1fr;gap:7px')}>
-              {([[live.status.inbox, 'inbox'], [live.status.chats, 'chats'], [live.status.pages, 'pages'], [live.status.tracked, 'tracked']] as const).map(([v, label]) => (
-                <div key={label} style={css('background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);padding:8px 9px')}>
-                  <div style={css('font-family:var(--font-display);font-size:19px;font-weight:600;line-height:1;color:' + (live.loading ? 'var(--text-3)' : 'var(--text)'))}>{live.loading ? '·' : v}</div>
-                  <div style={css('font-size:10.5px;color:var(--text-3)')}>{label}</div>
+              {([[live.status.inbox, 'inbox', 'accent'], [live.status.chats, 'chats', 'sky'], [live.status.pages, 'pages', 'amber'], [live.status.tracked, 'tracked', 'clay']] as const).map(([v, label, tone]) => (
+                <div key={label} style={css('background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);padding:9px 10px')}>
+                  <div style={css(`font-family:var(--font-display);font-weight:600;font-size:21px;line-height:1;letter-spacing:-.01em;color:${live.loading ? 'var(--text-3)' : TONE[tone]}`)}>{live.loading ? '·' : v}</div>
+                  <div style={css('font-size:10.5px;color:var(--text-3);margin-top:3px')}>{label}</div>
                 </div>
               ))}
             </div>
           </div>
 
-          <div style={css('margin-top:auto;display:flex;align-items:center;gap:9px;padding:9px 6px;border-top:1px solid var(--border)')}>
-            <div style={css('width:28px;height:28px;border-radius:50%;background:var(--accent-weak);border:1px solid var(--border);display:flex;align-items:center;justify-content:center;font-family:var(--font-display);font-weight:600;color:var(--accent);font-size:13px')}>Y</div>
-            <div style={css('line-height:1.2')}>
+          <div style={css('margin-top:auto;display:flex;align-items:center;gap:10px;padding:11px 4px 2px;border-top:1px solid var(--border)')}>
+            <div style={css('width:30px;height:30px;border-radius:9px;background:var(--accent-weak);border:1px solid var(--border);display:grid;place-items:center;font-family:var(--font-display);color:var(--accent);font-size:16px')}>Y</div>
+            <div style={css('line-height:1.25')}>
               <div style={css('font-size:12.5px;font-weight:600')}>You</div>
-              <div style={css('font-size:10.5px;color:var(--text-3);font-family:var(--font-mono)')}>claude-code-max</div>
+              <div style={css('font-size:10px;color:var(--text-3);font-family:var(--font-mono)')}>claude-code-max</div>
             </div>
           </div>
         </div>
 
         {/* MAIN */}
-        <div style={css('flex:1;min-width:0;overflow-y:auto;overflow-x:hidden;background:var(--bg)')}>
-          <div key={s.screen} className="tw-fade" style={css(`max-width:1080px;margin:0 auto;min-width:0;padding:26px ${narrow ? 18 : 32}px 60px`)}>
+        <div style={css('flex:1;min-width:0;overflow-y:auto;overflow-x:hidden;background:var(--bg);position:relative')}>
+          <div className="tw-dots" style={css('position:absolute;inset:0 0 auto 0;height:420px;pointer-events:none;z-index:0')} aria-hidden />
+          <div style={css('position:absolute;top:-140px;left:50%;transform:translateX(-50%);width:900px;height:460px;background:var(--glow);pointer-events:none;z-index:0;opacity:.9')} aria-hidden />
+          <div key={s.screen} className="tw-fade" style={css(`position:relative;z-index:1;max-width:1100px;margin:0 auto;min-width:0;padding:28px ${narrow ? 18 : 34}px 64px`)}>
 
             {/* ===== TODAY ===== */}
-            {s.screen === 'today' && (
+            {s.screen === 'today' && (() => {
+              const g = vm.glance
+              const hr = today.getHours()
+              const greeting = hr < 12 ? 'Good morning' : hr < 17 ? 'Good afternoon' : 'Good evening'
+              const tiles = [
+                { tone: 'amber', icon: <IconCalendar size={14} />, label: 'Next up',
+                  big: g.next ? g.next.time : 'Clear', sub: g.next ? g.next.title : (g.remaining ? 'nothing timed left' : 'no events today'), live: !!g.next?.ongoing },
+                { tone: 'accent', icon: <IconTasks size={14} />, label: 'To do today',
+                  big: String(g.due + g.overdue), sub: g.overdue ? `${g.overdue} overdue · ${g.due} due today` : `${g.due} due · ${g.open} open` },
+                { tone: 'clay', icon: <IconHealth size={14} />, label: 'Steps',
+                  big: g.steps != null ? g.steps.toLocaleString() : '·', sub: g.steps7 != null ? `7-day avg ${g.steps7.toLocaleString()}` : 'no health data yet' },
+                { tone: 'sky', icon: <IconInbox size={14} />, label: 'Inbox',
+                  big: String(g.inbox), sub: g.inbox ? 'captures to process' : 'all clear' },
+              ]
+              return (
               <div>
-                <div style={css('display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:18px')}>
+                {/* header */}
+                <div style={css('display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:20px')}>
                   <div>
-                    <div style={css('font-family:var(--font-mono);font-size:12.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--text-2)')}>{DOW[today.getDay()]}, {MON[today.getMonth()]} {today.getDate()}, {today.getFullYear()}</div>
-                    <div style={css('display:flex;align-items:baseline;gap:14px;margin-top:8px;flex-wrap:wrap')}>
-                      <div style={css('font-family:var(--font-display);font-size:34px;font-weight:600;letter-spacing:-.02em')}>Today</div>
-                      <div style={css('font-family:var(--font-mono);font-size:17px;font-weight:500;color:var(--accent)')}>{fmtClock(today)}</div>
-                    </div>
+                    <Eyebrow tone="t2">{DOW[today.getDay()]}, {MON[today.getMonth()]} {today.getDate()}, {today.getFullYear()}</Eyebrow>
+                    <div style={css('font-family:var(--font-display);font-weight:600;font-size:34px;line-height:1.05;letter-spacing:-.025em;margin-top:8px')}>{greeting}.</div>
                   </div>
-                  <button className="hov-surface2" onClick={() => runMaint('agenda')} style={css('display:inline-flex;align-items:center;gap:7px;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:var(--radius-sm);padding:8px 13px;font-size:12.5px;font-weight:600;cursor:pointer;box-shadow:var(--shadow)')}>↻ Regenerate briefing</button>
+                  <div style={css('display:flex;align-items:center;gap:9px')}>
+                    {live.weather?.ok ? (
+                      <span style={css('display:inline-flex;align-items:center;gap:7px;background:var(--surface);border:1px solid var(--border);border-radius:100px;padding:5px 12px 5px 10px;font-family:var(--font-mono);font-size:12px;color:var(--text-2)')} title={`Now ${live.weather.tempF}°, high ${live.weather.hiF}° / low ${live.weather.loF}°`}>
+                        <span style={css(`display:inline-flex;color:${live.weather.isDay ? 'var(--amber)' : 'var(--sky)'}`)}>{live.weather.isDay ? <IconSun size={14} /> : <IconMoon size={14} />}</span>
+                        <span style={css('color:var(--text);font-weight:600')}>{live.weather.tempF}°</span>{live.weather.label}
+                      </span>
+                    ) : null}
+                    <span style={css('font-family:var(--font-mono);font-size:15px;color:var(--accent);padding-bottom:1px')}>{fmtClock(today)}</span>
+                    <button className="hov-line" onClick={() => runMaint('agenda')} title="Rebuild the briefing" style={css('display:inline-flex;align-items:center;gap:7px;background:var(--surface);color:var(--text-2);border:1px solid var(--border);border-radius:var(--radius-sm);padding:8px 13px;font-size:12.5px;font-weight:600;cursor:pointer')}>
+                      <span style={css(`display:inline-flex;${vm.syncing ? 'animation:tw-spin .9s linear infinite' : ''}`)}><IconRefresh size={14} /></span>Regenerate
+                    </button>
+                  </div>
                 </div>
 
-                {/* Top focus — auto-derived from your reminders (due-date first, priority-aware) */}
-                <div style={css('background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);padding:16px 18px;margin-bottom:16px')}>
-                  <div style={css('display:flex;align-items:center;justify-content:space-between;margin-bottom:10px')}>
-                    <div style={css('font-family:var(--font-mono);font-size:10.5px;letter-spacing:.16em;text-transform:uppercase;color:var(--text-3)')}>Top focus</div>
-                    <div style={css('font-size:11px;color:var(--text-3)')}>From your reminders · due date + priority</div>
+                {/* Briefing hero: the "it acts" moment, in editorial serif */}
+                <div className="tw-rise" style={css('position:relative;overflow:hidden;border:1px solid var(--accent-line);border-radius:var(--radius);box-shadow:var(--shadow);padding:22px 26px;margin-bottom:18px;background:linear-gradient(160deg,var(--surface),color-mix(in oklab,var(--accent) 6%,var(--surface)))')}>
+                  <div style={css('display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px')}>
+                    <Eyebrow tone="accent" icon={<span style={css('display:inline-flex;color:var(--text-3)')}><LogoMark size={15} /></span>}>Your briefing</Eyebrow>
+                    <span style={css('font-family:var(--font-mono);font-size:10.5px;color:var(--text-3)')}>weather · calendar · reminders</span>
                   </div>
-                  {live.loading ? <Loading label="Ranking reminders…" pad={8} /> : vm.topFocus.length === 0 ? (
-                    <div style={css('font-size:13.5px;color:var(--text-3)')}>No open reminders — you're clear.</div>
-                  ) : (
-                    <div style={css('display:flex;flex-direction:column;gap:8px')}>
-                      {vm.topFocus.map((f, i) => (
-                        <div key={f.title} className="hov-surface2" onClick={() => completeReminder(f.title)} title="Click to complete"
-                          style={css('display:flex;align-items:center;gap:11px;padding:5px 4px;border-radius:6px;cursor:pointer')}>
-                          <span style={css('font-family:var(--font-display);font-size:15px;font-weight:600;color:var(--accent);width:14px;flex:0 0 auto')}>{i + 1}</span>
-                          <span style={css('flex:1;min-width:0;font-size:14px;overflow-wrap:anywhere')}>{f.title}</span>
-                          <span style={css('font-family:var(--font-mono);font-size:10px;color:var(--text-3);flex:0 0 auto')}>{f.list}</span>
-                          {f.due ? <span style={css(`font-family:var(--font-mono);font-size:10.5px;padding:1px 8px;border-radius:100px;flex:0 0 auto;color:${f.overdue ? 'var(--warn)' : f.today ? 'var(--accent)' : 'var(--text-3)'};background:${f.overdue ? 'color-mix(in oklab,var(--warn) 14%,var(--surface))' : f.today ? 'var(--accent-weak)' : 'var(--surface-2)'}`)}>{f.due}</span> : null}
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                  {live.loading
+                    ? <Loading label="Composing your briefing…" pad={10} />
+                    : <div style={css('font-size:16px;line-height:1.6;color:var(--text);max-width:74ch')}>{vm.mostImportant}</div>}
                 </div>
 
+                {/* glance tiles: big, color-coded, one-look numbers */}
+                <div style={css(`display:grid;grid-template-columns:${narrow ? 'repeat(2,1fr)' : 'repeat(4,1fr)'};gap:12px;margin-bottom:18px`)}>
+                  {tiles.map((t, i) => (
+                    <div key={i} className="tw-rise hov-lift" style={css(`min-width:0;background:var(--surface);border:1px solid var(--border);border-left:3px solid ${TONE[t.tone]};border-radius:var(--radius);box-shadow:var(--shadow);padding:14px 16px;animation-delay:${0.04 * (i + 1)}s`)}>
+                      <Eyebrow tone={t.tone} icon={t.icon}>{t.label}</Eyebrow>
+                      <div style={css('display:flex;align-items:baseline;gap:8px;margin-top:11px')}>
+                        <span style={css('font-family:var(--font-display);font-weight:600;font-size:28px;line-height:1;letter-spacing:-.02em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap')}>{t.big}</span>
+                        {t.live ? <span style={css('font-family:var(--font-mono);font-size:9.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--accent-fg);background:var(--accent);border-radius:100px;padding:1px 7px')}>now</span> : null}
+                      </div>
+                      <div style={css('font-size:11.5px;color:var(--text-2);margin-top:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap')}>{t.sub}</div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* two columns: schedule + scout (left) | do-next (right) */}
                 <div style={css(`display:grid;grid-template-columns:${todayCols};gap:16px;align-items:start`)}>
-                  <div style={css('display:flex;flex-direction:column;gap:16px')}>
-                    <div style={css('background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);padding:18px 20px;border-left:3px solid var(--accent)')}>
-                      <div style={css('font-family:var(--font-mono);font-size:10.5px;letter-spacing:.16em;text-transform:uppercase;color:var(--accent);margin-bottom:9px')}>Most important today</div>
-                      {live.loading
-                        ? <Loading label="Building briefing…" pad={8} />
-                        : <div style={css('font-size:15.5px;line-height:1.5;color:var(--text)')}>{live.today?.briefing?.mostImportant || vm.mostImportant}</div>}
-                    </div>
-
-                    <div style={css('background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);padding:18px 20px')}>
-                      <div style={css('font-family:var(--font-mono);font-size:10.5px;letter-spacing:.16em;text-transform:uppercase;color:var(--text-3);margin-bottom:12px')}>Schedule · today</div>
+                  <div style={css('display:flex;flex-direction:column;gap:16px;min-width:0')}>
+                    <Card style="padding:18px 20px" className="tw-rise">
+                      <div style={css('display:flex;align-items:center;justify-content:space-between;margin-bottom:14px')}>
+                        <Eyebrow tone="amber" icon={<IconCalendar size={13} />}>Schedule · today</Eyebrow>
+                        <button className="hov-text" onClick={() => patch({ screen: 'calendar' })} style={css('font-family:var(--font-mono);font-size:10.5px;color:var(--text-3);background:none;border:none;cursor:pointer;display:inline-flex;align-items:center;gap:4px')}>week <IconArrow size={11} /></button>
+                      </div>
                       {live.loading ? <Loading label="Loading schedule…" pad={10} /> : vm.todayEvents.length === 0 ? (
-                        <div style={css('font-size:13.5px;color:var(--text-3)')}>No events on the calendar today.</div>
+                        <div style={css('font-size:13.5px;color:var(--text-3);padding:6px 0')}>No events on the calendar today. The day is yours.</div>
                       ) : (
-                        <div style={css('display:flex;flex-direction:column;gap:14px')}>
+                        <div style={css('display:flex;flex-direction:column;gap:15px')}>
                           {vm.todayEvents.map((e, i) => (
                             <div key={i} style={css(`display:flex;gap:14px;opacity:${e.ended ? '.5' : '1'}`)}>
-                              <div style={css('text-align:right;flex:0 0 auto;width:74px')}>
-                                <div style={css(`font-family:var(--font-display);font-size:17px;font-weight:600;${e.ended ? 'text-decoration:line-through' : ''}`)}>{e.timeLabel}</div>
-                                <div style={css('font-size:11px;color:var(--text-3);font-family:var(--font-mono)')}>{e.endLabel}</div>
+                              <div style={css('text-align:right;flex:0 0 auto;width:70px')}>
+                                <div style={css(`font-family:var(--font-display);font-weight:600;font-size:16px;letter-spacing:-.01em;${e.ended ? 'text-decoration:line-through' : ''}`)}>{e.timeLabel}</div>
+                                <div style={css('font-size:10.5px;color:var(--text-3);font-family:var(--font-mono)')}>{e.endLabel}</div>
                               </div>
-                              <div style={css(`width:2px;background:${e.ongoing ? 'var(--accent)' : e.ended ? 'var(--text-3)' : 'var(--accent)'};border-radius:2px;flex:0 0 auto`)} />
+                              <div style={css(`width:2px;background:${e.ongoing ? 'var(--accent)' : 'var(--amber)'};border-radius:2px;flex:0 0 auto`)} />
                               <div style={css('flex:1;min-width:0')}>
                                 <div style={css('font-size:14.5px;font-weight:600')}>{e.title}
-                                  {e.ongoing ? <span style={css('margin-left:8px;font-family:var(--font-mono);font-size:10px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--accent-fg);background:var(--accent);border-radius:100px;padding:1px 7px')}>now</span> : null}
+                                  {e.ongoing ? <span style={css('margin-left:8px;font-family:var(--font-mono);font-size:9.5px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--accent-fg);background:var(--accent);border-radius:100px;padding:1px 7px')}>now</span> : null}
                                   {e.ended ? <span style={css('margin-left:8px;font-family:var(--font-mono);font-size:10px;color:var(--text-3)')}>ended</span> : null}
                                 </div>
                                 <div style={css('font-size:12.5px;color:var(--text-2);margin-top:3px;overflow-wrap:anywhere')}>{e.calendar}{e.location ? ' · ' + e.location : ''}</div>
-                                {e.url ? <div style={css('font-family:var(--font-mono);font-size:11.5px;color:var(--accent);margin-top:3px;overflow-wrap:anywhere')}>{e.url}</div> : null}
+                                {e.url ? <div style={css('font-family:var(--font-mono);font-size:11.5px;color:var(--sky);margin-top:3px;overflow-wrap:anywhere')}>{e.url}</div> : null}
                               </div>
                             </div>
                           ))}
                         </div>
                       )}
-                    </div>
+                    </Card>
 
-                    {/* Worth your time — proactive scout findings (under the schedule) */}
-                    <div style={css('background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);padding:16px 18px')}>
-                      <div style={css('display:flex;align-items:center;justify-content:space-between;margin-bottom:11px')}>
-                        <div style={css('font-family:var(--font-mono);font-size:10.5px;letter-spacing:.16em;text-transform:uppercase;color:var(--accent)')}>Worth your time</div>
-                        <button className="hov-surface2" onClick={() => runMaint('scout')} style={css('display:inline-flex;align-items:center;gap:6px;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:var(--radius-sm);padding:6px 11px;font-size:11.5px;font-weight:600;cursor:pointer')}>🔭 Scout now</button>
+                    {/* Worth your time: scout findings */}
+                    <Card style="padding:16px 18px" className="tw-rise">
+                      <div style={css('display:flex;align-items:center;justify-content:space-between;margin-bottom:12px')}>
+                        <Eyebrow tone="sky" icon={<IconScout size={13} />}>Worth your time</Eyebrow>
+                        <button className="hov-line" onClick={() => runMaint('scout')} style={css('display:inline-flex;align-items:center;gap:6px;background:var(--surface);color:var(--text-2);border:1px solid var(--border);border-radius:var(--radius-sm);padding:5px 10px;font-size:11px;font-weight:600;cursor:pointer')}><IconScout size={12} /> Scout</button>
                       </div>
                       {live.loading
                         ? <Loading label="Loading findings…" pad={8} />
                         : (live.today?.findings?.length ?? 0) === 0
-                          ? <div style={css('font-size:13px;color:var(--text-3)')}>Nothing surfaced yet. The scout runs each morning and Sunday; hit “Scout now” to look immediately.</div>
+                          ? <div style={css('font-size:12.5px;color:var(--text-3);line-height:1.5')}>Nothing surfaced yet. The scout runs each morning and Sunday. Hit Scout to look now.</div>
                           : (
                             <div style={css('display:flex;flex-direction:column;gap:13px')}>
                               {[...(live.today?.findings ?? [])].sort((a, b) => (b.score || 0) - (a.score || 0)).map((f: Finding, i) => (
                                 <div key={i} style={css('display:flex;gap:11px;align-items:flex-start')}>
-                                  <span style={css(`width:7px;height:7px;border-radius:50%;margin-top:6px;flex:0 0 auto;background:${f.pushed ? 'var(--accent)' : 'var(--text-3)'}`)} />
+                                  <span style={css(`width:7px;height:7px;border-radius:50%;margin-top:6px;flex:0 0 auto;background:${f.pushed ? 'var(--sky)' : 'var(--text-3)'}`)} />
                                   <div style={css('flex:1;min-width:0')}>
-                                    <div style={css('font-size:14px;font-weight:600')}>{f.title}
-                                      {f.pushed ? <span style={css('margin-left:8px;font-family:var(--font-mono);font-size:9.5px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--accent-fg);background:var(--accent);border-radius:100px;padding:1px 7px')}>pushed</span> : null}
+                                    <div style={css('font-size:13.5px;font-weight:600')}>{f.title}
+                                      {f.pushed ? <span style={css('margin-left:8px;font-family:var(--font-mono);font-size:9px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--sky);background:var(--sky-weak);border-radius:100px;padding:1px 7px')}>pushed</span> : null}
                                     </div>
-                                    {f.why ? <div style={css('font-size:12.5px;color:var(--text-2);margin-top:3px')}>{f.why}</div> : null}
-                                    <div style={css('font-size:11.5px;color:var(--text-3);margin-top:3px')}>{[f.when, f.where].filter(Boolean).join(' · ')}</div>
-                                    {f.url ? <a href={f.url} target="_blank" rel="noreferrer" style={css('font-family:var(--font-mono);font-size:11px;color:var(--accent);margin-top:2px;display:inline-block;overflow-wrap:anywhere')}>{f.url}</a> : null}
+                                    {f.why ? <div style={css('font-size:12px;color:var(--text-2);margin-top:3px')}>{f.why}</div> : null}
+                                    <div style={css('font-size:11px;color:var(--text-3);margin-top:3px')}>{[f.when, f.where].filter(Boolean).join(' · ')}</div>
+                                    {f.url ? <a href={f.url} target="_blank" rel="noreferrer" style={css('font-family:var(--font-mono);font-size:11px;color:var(--sky);margin-top:2px;display:inline-block;overflow-wrap:anywhere')}>{f.url}</a> : null}
                                   </div>
                                 </div>
                               ))}
                             </div>
                           )}
-                    </div>
+                    </Card>
                   </div>
 
-                  <div style={css('display:flex;flex-direction:column;gap:16px')}>
-                    <div style={css('background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);padding:16px 18px')}>
-                      <div style={css('display:flex;align-items:baseline;justify-content:space-between;margin-bottom:10px')}>
-                        <div style={css('font-family:var(--font-mono);font-size:10.5px;letter-spacing:.16em;text-transform:uppercase;color:var(--text-3)')}>Open reminders</div>
-                        <div style={css('font-size:11.5px;color:var(--text-3)')}>{vm.openCount} open</div>
+                  <div style={css('display:flex;flex-direction:column;gap:16px;min-width:0')}>
+                    {/* Do next: ranked, capped, no infinite scroll */}
+                    <Card style="padding:16px 18px" className="tw-rise">
+                      <div style={css('display:flex;align-items:center;justify-content:space-between;margin-bottom:12px')}>
+                        <Eyebrow tone="accent" icon={<IconTasks size={13} />}>Do next</Eyebrow>
+                        <span style={css('font-family:var(--font-mono);font-size:10.5px;color:var(--text-3)')}>{g.overdue + g.due} due · {vm.openCount} open</span>
                       </div>
-                      <div style={css('display:flex;flex-direction:column;gap:13px;max-height:640px;overflow-y:auto')}>
-                        {live.loading && <Loading label="Loading reminders…" pad={10} />}
-                        {!live.loading && vm.reminderGroups.length === 0 && <div style={css('font-size:13px;color:var(--text-3)')}>No open reminders.</div>}
-                        {vm.reminderGroups.map(g => (
-                          <div key={g.label}>
-                            <div style={css('font-size:11px;font-weight:600;color:var(--text-3);margin-bottom:5px')}>{g.label}</div>
-                            <div style={css('display:flex;flex-direction:column;gap:1px')}>
-                              {g.items.map(r => (
-                                <div key={r.title} className="hov-surface2" onClick={() => completeReminder(r.title)} style={css('display:flex;align-items:center;gap:9px;padding:4px 4px;border-radius:6px;cursor:pointer')}>
-                                  <span style={css(r.boxStyle)} />
-                                  <span style={css(r.textStyle)}>{r.title}</span>
-                                  {r.due ? <span style={css(r.dueStyle)}>{r.due}</span> : null}
-                                </div>
-                              ))}
+                      {live.loading ? <Loading label="Ranking reminders…" pad={8} /> : vm.doNext.length === 0 ? (
+                        <div style={css('font-size:13.5px;color:var(--text-3);padding:4px 0')}>No open reminders. You're clear.</div>
+                      ) : (
+                        <div style={css('display:flex;flex-direction:column;gap:2px')}>
+                          {vm.doNext.map(f => (
+                            <div key={f.title} className="hov-surface2" onClick={() => completeReminder(f.title)} title="Click to complete"
+                              style={css('display:flex;align-items:center;gap:11px;padding:8px 6px;border-radius:8px;cursor:pointer')}>
+                              <span className="tw-check" style={css(`width:17px;height:17px;border-radius:6px;flex:0 0 auto;display:grid;place-items:center;border:1.5px solid ${f.overdue ? 'var(--warn)' : 'var(--text-3)'};color:transparent`)}><IconCheck size={11} /></span>
+                              <span style={css('flex:1;min-width:0;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap')}>{f.title}</span>
+                              <span style={css('font-family:var(--font-mono);font-size:9.5px;color:var(--text-3);flex:0 0 auto')}>{f.list}</span>
+                              {f.due ? <span style={css(`font-family:var(--font-mono);font-size:10px;padding:1px 8px;border-radius:100px;flex:0 0 auto;color:${f.overdue ? 'var(--warn)' : f.today ? 'var(--accent)' : 'var(--text-3)'};background:${f.overdue ? 'var(--warn-weak)' : f.today ? 'var(--accent-weak)' : 'var(--surface-2)'}`)}>{f.due}</span> : null}
                             </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
+                          ))}
+                          {vm.openCount > vm.doNext.length && (
+                            <button className="hov-text" onClick={() => patch({ screen: 'tasks' })} style={css('margin-top:8px;display:inline-flex;align-items:center;gap:6px;background:none;border:none;cursor:pointer;font-size:12px;color:var(--text-3);font-family:var(--font-mono);padding:2px 6px')}>view all {vm.openCount} in Tasks <IconArrow size={12} /></button>
+                          )}
+                        </div>
+                      )}
+                    </Card>
                   </div>
                 </div>
               </div>
-            )}
+              )
+            })()}
 
             {/* ===== CAPTURE ===== */}
             {s.screen === 'capture' && (
               <div>
-                <div style={css('font-family:var(--font-display);font-size:30px;font-weight:600;letter-spacing:-.02em;margin-bottom:4px')}>Capture</div>
-                <div style={css('font-size:13.5px;color:var(--text-2);margin-bottom:20px')}>Zero-friction input. Sorts into the wiki later when you process the inbox.</div>
+                <ScreenHeader icon={<IconCapture size={20} />} tone="accent" title="Capture" sub="Zero-friction input. Sorts into the wiki later when you process the inbox." />
 
                 <div style={css('background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);padding:16px;margin-bottom:24px')}>
                   <div style={css('display:flex;gap:6px;margin-bottom:11px')}>
@@ -683,7 +778,7 @@ export default function App() {
 
                 {s.ingestDone && (
                   <div style={css('background:var(--accent-weak);border:1px solid color-mix(in oklab,var(--accent) 30%,var(--border));border-radius:var(--radius);padding:14px 16px;margin-bottom:16px')}>
-                    <div style={css('display:flex;align-items:center;gap:8px')}><span style={css('color:var(--accent);font-weight:700')}>✓</span><span style={css('font-weight:600;font-size:13.5px')}>Ingest finished{s.maintResults.ingest ? ' — ' + s.maintResults.ingest : ''}</span></div>
+                    <div style={css('display:flex;align-items:center;gap:8px')}><span style={css('color:var(--accent);font-weight:700')}>✓</span><span style={css('font-weight:600;font-size:13.5px')}>Ingest finished{s.maintResults.ingest ? ': ' + s.maintResults.ingest : ''}</span></div>
                   </div>
                 )}
 
@@ -708,8 +803,7 @@ export default function App() {
             {/* ===== ASK ===== */}
             {s.screen === 'ask' && (
               <div style={css('max-width:760px;margin:0 auto')}>
-                <div style={css('font-family:var(--font-display);font-size:30px;font-weight:600;letter-spacing:-.02em;margin-bottom:4px')}>Ask your brain</div>
-                <div style={css('font-size:13.5px;color:var(--text-2);margin-bottom:22px')}>Answers are grounded in your own notes via the local twin engine. Links jump to wiki pages.</div>
+                <ScreenHeader icon={<IconAsk size={20} />} tone="sky" title="Ask your brain" sub="Answers are grounded in your own notes via the local twin engine. Links jump to wiki pages." />
 
                 <div style={css('display:flex;flex-direction:column;gap:16px;margin-bottom:24px')}>
                   {s.askThread.length === 0 && !s.askBusy && <div style={css('font-size:13px;color:var(--text-3)')}>Ask a question to search your wiki. Heavy: runs the local Max engine (seconds).</div>}
@@ -718,8 +812,13 @@ export default function App() {
                       {m.role === 'user' ? (
                         <div style={css('background:var(--accent);color:var(--accent-fg);border-radius:var(--radius) var(--radius) 4px var(--radius);padding:11px 16px;font-size:14px;max-width:78%;line-height:1.45')}>{m.text}</div>
                       ) : (
-                        <div style={css('background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);padding:16px 18px;max-width:88%')}>
-                          <div style={css('font-size:14.5px;line-height:1.55;color:var(--text);white-space:pre-wrap')}><MarkText text={m.text} onLink={selectPage} /></div>
+                        <div style={css('background:var(--surface);border:1px solid var(--border);border-radius:4px var(--radius) var(--radius) var(--radius);box-shadow:var(--shadow);padding:13px 18px 16px;max-width:88%')}>
+                          <div style={css('display:flex;align-items:center;gap:8px;margin-bottom:11px;padding-bottom:10px;border-bottom:1px solid var(--border)')}>
+                            <span style={css('display:grid;place-items:center;width:24px;height:24px;border-radius:7px;background:var(--surface-2);border:1px solid var(--border);color:var(--text-3);flex:0 0 auto')}><LogoMark size={16} /></span>
+                            <span style={css('font-family:var(--font-mono);font-size:11.5px;font-weight:500;color:var(--text)')}>twin</span>
+                            <span style={css('margin-left:auto;display:flex;align-items:center;gap:5px;font-family:var(--font-mono);font-size:9.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--text-3)')}><IconWiki size={11} /> from your wiki</span>
+                          </div>
+                          <div style={css('font-size:14.5px;line-height:1.62;color:var(--text);white-space:pre-wrap')}><MarkText text={prepAnswer(m.text)} onLink={selectPage} /></div>
                         </div>
                       )}
                     </div>
@@ -775,7 +874,7 @@ export default function App() {
                     <div style={css('display:flex;flex-direction:column;gap:13px;font-size:15px;line-height:1.62;color:var(--text)')}>
                       {live.page.blocks.map((b, i) => {
                         if (b.isH) return <div key={i} style={css('font-family:var(--font-mono);font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--text-3);margin-top:10px')}>{b.text}</div>
-                        if (b.isBullet) return <div key={i} style={css('display:flex;gap:10px;font-size:14px')}><span style={css('color:var(--accent);flex:0 0 auto')}>—</span><span><MarkText text={b.text!} onLink={selectPage} /></span></div>
+                        if (b.isBullet) return <div key={i} style={css('display:flex;gap:10px;font-size:14px')}><span style={css('color:var(--accent);flex:0 0 auto')}>·</span><span><MarkText text={b.text!} onLink={selectPage} /></span></div>
                         if (b.isTl) return <div key={i} style={css('display:flex;gap:12px;font-size:13.5px;color:var(--text-2)')}><span style={css('font-family:var(--font-mono);font-size:11.5px;color:var(--accent);flex:0 0 auto')}>{b.date}</span><span><MarkText text={b.text!} onLink={selectPage} /></span></div>
                         return <p key={i} style={css('margin:0')}><MarkText text={b.text!} onLink={selectPage} /></p>
                       })}
@@ -787,11 +886,8 @@ export default function App() {
 
             {/* ===== TASKS ===== */}
             {s.screen === 'tasks' && (
-              <div style={css('max-width:760px')}>
-                <div style={css('display:flex;align-items:baseline;gap:12px;margin-bottom:18px')}>
-                  <div style={css('font-family:var(--font-display);font-size:30px;font-weight:600;letter-spacing:-.02em')}>Reminders</div>
-                  <div style={css('font-family:var(--font-mono);font-size:12px;color:var(--text-3)')}>{vm.openCount} open · Apple Reminders</div>
-                </div>
+              <div style={css('max-width:780px')}>
+                <ScreenHeader icon={<IconTasks size={20} />} tone="accent" title="Reminders" sub={`${vm.openCount} open · live Apple Reminders via EventKit`} />
 
                 {/* Category (list) manager */}
                 <div style={css('background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);padding:13px 15px;margin-bottom:16px')}>
@@ -827,7 +923,7 @@ export default function App() {
                       <button onClick={createList} title="Create list" style={css('width:22px;height:22px;border:none;background:var(--accent);color:var(--accent-fg);cursor:pointer;border-radius:50%;font-size:14px;font-weight:700;flex:0 0 auto')}>+</button>
                     </span>
                   </div>
-                  {s.listDeleting && <div style={css('font-size:11.5px;color:var(--text-3);margin-top:9px')}>Deleting <b>{s.listDeleting}</b> moves its reminders to <b>{live.lists.find(l => l !== s.listDeleting) || 'Reminders'}</b> — nothing is lost.</div>}
+                  {s.listDeleting && <div style={css('font-size:11.5px;color:var(--text-3);margin-top:9px')}>Deleting <b>{s.listDeleting}</b> moves its reminders to <b>{live.lists.find(l => l !== s.listDeleting) || 'Reminders'}</b>. Nothing is lost.</div>}
                 </div>
                 <div style={css('display:flex;gap:9px;align-items:center;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);padding:9px 9px 9px 15px;margin-bottom:20px')}>
                   <input value={s.reminderDraft} onChange={e => patch({ reminderDraft: e.target.value })}
@@ -864,8 +960,8 @@ export default function App() {
                                 {live.lists.map(l => <option key={l} value={l}>{l}</option>)}
                               </select>
                             )}
-                            <button onClick={() => startEdit(r.title)} title="Edit" aria-label="Edit reminder" style={css('flex:0 0 auto;width:26px;height:26px;border:none;background:transparent;color:var(--text-3);cursor:pointer;border-radius:6px;font-size:13px')} className="hov-surface2">✎</button>
-                            <button onClick={() => deleteReminder(r.title)} title="Delete" aria-label="Delete reminder" style={css('flex:0 0 auto;width:26px;height:26px;border:none;background:transparent;color:var(--warn);cursor:pointer;border-radius:6px;font-size:14px')} className="hov-surface2">🗑</button>
+                            <button onClick={() => startEdit(r.title)} title="Edit" aria-label="Edit reminder" style={css('flex:0 0 auto;width:28px;height:28px;border:none;background:transparent;color:var(--text-3);cursor:pointer;border-radius:7px;display:grid;place-items:center')} className="hov-surface2 hov-text"><IconEdit size={14} /></button>
+                            <button onClick={() => deleteReminder(r.title)} title="Delete" aria-label="Delete reminder" style={css('flex:0 0 auto;width:28px;height:28px;border:none;background:transparent;color:var(--warn);cursor:pointer;border-radius:7px;display:grid;place-items:center')} className="hov-surface2"><IconTrash size={14} /></button>
                           </div>
                         ))}
                       </div>
@@ -878,8 +974,7 @@ export default function App() {
             {/* ===== CALENDAR ===== */}
             {s.screen === 'calendar' && (
               <div>
-                <div style={css('font-family:var(--font-display);font-size:30px;font-weight:600;letter-spacing:-.02em;margin-bottom:4px')}>Calendar</div>
-                <div style={css('font-size:13.5px;color:var(--text-2);margin-bottom:20px')}>All Apple accounts via EventKit{live.calOk ? '' : ' — access denied'} · next 7 days</div>
+                <ScreenHeader icon={<IconCalendar size={20} />} tone="amber" title="Calendar" sub={`All Apple accounts via EventKit${live.calOk ? '' : ' (access denied)'} · next 7 days`} />
                 <div style={css('display:grid;grid-template-columns:repeat(7,1fr);gap:8px;margin-bottom:14px')}>
                   {vm.week.map(d => (
                     <div key={d.key} onClick={() => patch({ calDay: s.calDay === d.dayKey ? null : d.dayKey })} title="Show this day" style={css(d.style)}>
@@ -916,18 +1011,12 @@ export default function App() {
               </div>
             )}
 
-            {/* ===== MAINTAIN ===== */}
             {/* ===== HEALTH ===== */}
             {s.screen === 'health' && (
               <div>
-                <div style={css('display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:6px')}>
-                  <div style={css('font-family:var(--font-display);font-size:30px;font-weight:600;letter-spacing:-.02em')}>Health</div>
-                  <button className="hov-surface2" onClick={() => runMaint('agenda')} title="Ingest latest exports + rebuild the briefing"
-                    style={css('display:inline-flex;align-items:center;gap:7px;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:var(--radius-sm);padding:7px 12px;font-size:12px;font-weight:600;cursor:pointer;box-shadow:var(--shadow)')}>↻ Refresh briefing</button>
-                </div>
-                <div style={css('font-size:13.5px;color:var(--text-2);margin-bottom:20px')}>
-                  Apple Health via Health Auto Export · deterministic aggregation (no LLM){vm.hLatestDate ? ` · latest ${vm.hLatestDate}` : ''}{vm.hDays ? ` · ${vm.hDays} days stored` : ''}
-                </div>
+                <ScreenHeader icon={<IconHealth size={20} />} tone="clay" title="Health"
+                  sub={`Apple Health via Health Auto Export · deterministic aggregation (no LLM)${vm.hLatestDate ? ` · latest ${vm.hLatestDate}` : ''}${vm.hDays ? ` · ${vm.hDays} days stored` : ''}`}
+                  action={<button className="hov-line" onClick={() => runMaint('agenda')} title="Ingest latest exports + rebuild the briefing" style={css('display:inline-flex;align-items:center;gap:7px;background:var(--surface);color:var(--text-2);border:1px solid var(--border);border-radius:var(--radius-sm);padding:8px 13px;font-size:12.5px;font-weight:600;cursor:pointer')}><IconRefresh size={14} /> Refresh</button>} />
 
                 {live.loading ? <Loading label="Loading health…" /> : !vm.hOk ? (
                   <div style={css('background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);padding:18px 20px;font-size:13.5px;color:var(--text-3)')}>
@@ -1016,8 +1105,7 @@ export default function App() {
             {/* ===== MAINTAIN ===== */}
             {s.screen === 'maintain' && (
               <div>
-                <div style={css('font-family:var(--font-display);font-size:30px;font-weight:600;letter-spacing:-.02em;margin-bottom:4px')}>Maintain</div>
-                <div style={css('font-size:13.5px;color:var(--text-2);margin-bottom:20px')}>Real twin agents. Heavy jobs spawn the local Max engine (seconds to minutes) and cost quota.</div>
+                <ScreenHeader icon={<IconMaintain size={20} />} tone="clay" title="Maintain" sub="Real twin agents. Heavy jobs spawn the local Max engine (seconds to minutes) and cost quota." />
                 <div style={css(`display:grid;grid-template-columns:${maintCols};gap:13px;margin-bottom:24px`)}>
                   {vm.maintCards.map(m => (
                     <div key={m.key} style={css('background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);padding:15px 16px;display:flex;flex-direction:column;gap:9px')}>
@@ -1061,8 +1149,7 @@ export default function App() {
             {/* ===== SETTINGS ===== */}
             {s.screen === 'settings' && (
               <div>
-                <div style={css('font-family:var(--font-display);font-size:30px;font-weight:600;letter-spacing:-.02em;margin-bottom:4px')}>Settings &amp; Health</div>
-                <div style={css('font-size:13.5px;color:var(--text-2);margin-bottom:22px')}>Live twin doctor, project capture policy, and system config.</div>
+                <ScreenHeader icon={<IconSettings size={20} />} tone="sky" title="Settings" sub="Live twin doctor, project capture policy, and system config." />
 
                 <div style={css(`display:grid;grid-template-columns:${halfCols};gap:16px;align-items:start;margin-bottom:16px`)}>
                   <div style={css('background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);padding:16px 18px')}>
@@ -1121,7 +1208,7 @@ export default function App() {
         {/* RIGHT RAIL */}
         {showRail && (
         <div style={css('width:286px;flex:0 0 286px;background:var(--panel);border-left:1px solid var(--border);overflow-y:auto;padding:16px 16px 30px')}>
-          <div style={css('font-family:var(--font-mono);font-size:10.5px;letter-spacing:.16em;text-transform:uppercase;color:var(--text-3);margin-bottom:12px')}>Jobs &amp; activity</div>
+          <div style={css('margin-bottom:14px')}><Eyebrow tone="t3" icon={<IconSync size={12} />}>Jobs &amp; activity</Eyebrow></div>
 
           {vm.jobsActive && (
             <div style={css('display:flex;flex-direction:column;gap:8px;margin-bottom:16px')}>
@@ -1183,7 +1270,7 @@ function buildVM(s: UiState, live: Live, nowMs: number) {
   const box = () => `width:16px;height:16px;border-radius:5px;flex:0 0 auto;display:flex;align-items:center;justify-content:center;border:1.5px solid var(--text-3);background:transparent`
   const lists: string[] = []
   for (const r of live.reminders) if (!lists.includes(r.list)) lists.push(r.list)
-  // follow Apple Reminders' list order (live.lists), so Today + Tasks groups match
+  // follow the user's saved list order (live.lists), so Today + Tasks groups match
   const reminderGroups = sortByOrder(lists, live.lists).map(label => ({
     label,
     items: live.reminders.filter(r => r.list === label).map(r => ({
@@ -1252,13 +1339,12 @@ function buildVM(s: UiState, live: Live, nowMs: number) {
     ongoing: !e.allDay && e.sd.getTime() <= nowMs && e.ed.getTime() > nowMs,
   }))
 
-  // reminder ranking — due-date-first, priority-aware. This drives the "Top focus" card and
+  // reminder ranking: due-date-first, priority-aware. This drives the "Top focus" card and
   // the "most important" headline (replaces the old manual top-3 priorities).
-  type RankReminder = Reminder & { dueISO?: string | null; priority?: number }
   const pad2 = (n: number) => String(n).padStart(2, '0')
   const todayISO = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`
   const priRank = (p?: number) => (p == null || p === 0) ? 99 : p  // Apple: 1 high…9 low, 0 none last
-  const rankedReminders = (live.reminders as RankReminder[]).map(r => {
+  const rankedReminders = live.reminders.map(r => {
     const iso = r.dueISO || null
     const bucket = iso ? (iso < todayISO ? 0 : iso === todayISO ? 1 : 2) : 3  // overdue<today<upcoming<undated
     return { r, iso, bucket, pri: priRank(r.priority) }
@@ -1267,52 +1353,64 @@ function buildVM(s: UiState, live: Live, nowMs: number) {
     || (a.iso && b.iso ? a.iso.localeCompare(b.iso) : 0)  // within dated buckets: soonest/most-overdue first
     || a.pri - b.pri                                       // then Apple native priority
   ).map(x => x.r)
-  const dueTag = (r: RankReminder) => r.dueISO ? (r.dueISO < todayISO ? 'overdue' : r.dueISO === todayISO ? 'today' : (r.due || '')) : ''
-  const topFocus = rankedReminders.slice(0, 3).map(r => ({
+  const dueTag = (r: Reminder) => r.dueISO ? (r.dueISO < todayISO ? 'overdue' : r.dueISO === todayISO ? 'today' : (r.due || '')) : ''
+  const focusRow = (r: Reminder) => ({
     title: r.title, list: r.list, due: dueTag(r),
     overdue: !!(r.dueISO && r.dueISO < todayISO), today: r.dueISO === todayISO,
-  }))
+  })
+  const topFocus = rankedReminders.slice(0, 3).map(focusRow)
+  const doNext = rankedReminders.slice(0, 5).map(focusRow)
+  const overdueCount = live.reminders.filter(r => r.dueISO && r.dueISO < todayISO).length
+  const dueTodayCount = live.reminders.filter(r => r.dueISO === todayISO).length
 
-  // most important — a spoken plan for the day, time-aware (skip events that already ended)
-  const dot = (t: string) => /[.!?]$/.test(t.trim()) ? t.trim() : t.trim() + '.'
+  // briefing: a smooth, natural paragraph woven from weather, calendar and reminders.
+  // Written as connected sentences (no bullet-listing, no em dashes) so it reads like prose.
   const inline = (t: string) => t.trim().replace(/[.!?]+$/, '')
-  const list = (xs: string[]) => xs.length <= 1 ? (xs[0] || '') : xs.slice(0, -1).join(', ') + ' and ' + xs[xs.length - 1]
   const ongoing = todayEvents.find(e => e.ongoing)
   const upcoming = todayEvents.filter(e => e.timeLabel !== 'all-day' && !e.ended && !e.ongoing)
+  const top = rankedReminders[0]
 
   const hour = new Date(nowMs).getHours()
   const greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening'
-  const parts: string[] = []
+  const w = live.weather
 
-  // opener: what's on right now / what's next
-  if (ongoing) {
-    parts.push(`${greeting}. Right now you're in ${dot(ongoing.title)} It runs until ${ongoing.endLabel.replace('→ ', '')}`)
-    if (upcoming.length) parts.push(`After that, ${upcoming[0].timeLabel} brings ${dot(upcoming[0].title)}`)
-  } else if (upcoming.length) {
-    const first = upcoming[0]
-    parts.push(`${greeting}. Your next commitment is at ${first.timeLabel} — ${dot(first.title)}`)
-    if (upcoming.length > 1) {
-      const rest = upcoming.slice(1).map(e => `${e.title} at ${e.timeLabel}`)
-      parts.push(`Later you've also got ${dot(list(rest))}`)
-    }
+  const P: string[] = []
+
+  // opener: greeting plus a weather clause if we have it
+  if (w && w.ok) {
+    P.push(`${greeting}. It's ${w.tempF}° and ${w.desc} outside right now, heading for a high near ${w.hiF}.`)
   } else {
-    parts.push(`${greeting}. You've no more commitments on the calendar today, so the day is yours to drive`)
+    P.push(`${greeting}.`)
   }
 
-  // priorities now come from ranked reminders (due-date-first), not a manual top-3
-  const top = rankedReminders[0]
-  if (top) {
-    const tag = top.dueISO && top.dueISO < todayISO ? ' — overdue' : top.dueISO === todayISO ? ' — due today' : ''
-    parts.push(`Top of the list is ${inline(top.title)}${tag}`)
-    const others = rankedReminders.slice(1, 3).map(r => inline(r.title))
-    if (others.length) parts.push(`then ${list(others)}`)
+  // schedule: what you're in, or what's next, phrased conversationally
+  if (ongoing) {
+    let s = `Right now you're in ${inline(ongoing.title)}, which wraps up at ${ongoing.endLabel.replace('→ ', '')}.`
+    if (upcoming.length) s += ` After that, ${inline(upcoming[0].title)} is up at ${upcoming[0].timeLabel}.`
+    P.push(s)
+  } else if (upcoming.length === 1) {
+    P.push(`The only thing on your calendar is ${inline(upcoming[0].title)} at ${upcoming[0].timeLabel}, so there's plenty of open room around it.`)
+  } else if (upcoming.length > 1) {
+    P.push(`Your next commitment is ${inline(upcoming[0].title)} at ${upcoming[0].timeLabel}, and there ${upcoming.length - 1 === 1 ? 'is one more' : `are ${upcoming.length - 1} more`} on the calendar after that.`)
+  } else {
+    P.push(`Your calendar is clear for the rest of the day, so the time is yours to shape.`)
   }
 
-  if (!top && !upcoming.length && !ongoing) {
-    parts.push("Nothing scheduled and no open reminders — you're clear. Capture what's next or enjoy the space")
+  // reminders: lead with the most important, mention overdue pressure and the runner-up naturally
+  if (overdueCount > 0 && top) {
+    let s = `On the task side, ${overdueCount === 1 ? 'one reminder is' : `${overdueCount} reminders are`} overdue, so it's worth clearing ${inline(top.title)} first`
+    if (rankedReminders[1]) s += `, then circling back to ${inline(rankedReminders[1].title)}`
+    P.push(s + '.')
+  } else if (top) {
+    const dueToday = top.dueISO === todayISO
+    let s = `The thing to lead with is ${inline(top.title)}${dueToday ? ', which is due today' : ''}`
+    if (rankedReminders[1]) s += `, with ${inline(rankedReminders[1].title)} close behind`
+    P.push(s + '.')
+  } else if (!upcoming.length && !ongoing) {
+    P.push(`Nothing is open on your reminders either, so enjoy the breathing room or capture whatever comes next.`)
   }
 
-  const mostImportant = parts.map(dot).join(' ')
+  const mostImportant = P.join(' ')
 
   // project pulse from wiki projects
   const projDom = live.wikiTree.find(d => d.key === 'projects')
@@ -1327,7 +1425,7 @@ function buildVM(s: UiState, live: Live, nowMs: number) {
     { key: 'ingest', label: 'Ingest', cost: 'heavy', desc: 'Fold pending captures into the wiki; create & link pages.' },
     { key: 'tidy', label: 'Tidy', cost: 'light', desc: 'Cheap mechanical cleanup + sort pages into MOCs.' },
     { key: 'lint', label: 'Lint', cost: 'heavy', desc: 'Deep health-check + reconcile broken links and orphans.' },
-    { key: 'research', label: 'Research', cost: 'heavy', desc: 'Soft-budgeted web-research to fill knowledge gaps (~3 / week).' },
+    { key: 'research', label: 'Research', cost: 'heavy', desc: 'Capped web-research to fill knowledge gaps (≤3 / week).' },
     { key: 'sync', label: 'Sync', cost: 'light', desc: 'Secret-scan, then git commit + push to your git remote.' },
     { key: 'agenda', label: 'Agenda', cost: 'heavy', desc: 'Rebuild today’s briefing from calendar + reminders.' },
   ]
@@ -1356,7 +1454,7 @@ function buildVM(s: UiState, live: Live, nowMs: number) {
   const health = live.health
   const hOk = !!health?.ok
   const hnum = (v: number | null | undefined, dec: number) =>
-    v == null ? '—' : Number(v).toLocaleString('en-US', { maximumFractionDigits: dec })
+    v == null ? '·' : Number(v).toLocaleString('en-US', { maximumFractionDigits: dec })
   const hmeta = (name: string) => HMETA[name] || { label: name.replace(/_/g, ' '), unit: '', dec: 1, primary: false }
   const hMetricsAll = health?.metrics || []
   const hCards = hMetricsAll.filter(m => hmeta(m.name).primary && m.latest != null).map(m => {
@@ -1371,18 +1469,30 @@ function buildVM(s: UiState, live: Live, nowMs: number) {
   const hMaxSteps = Math.max(1, ...hSeries.map(x => x.steps || 0))
   const hBars = hSeries.map((x, i) => ({
     key: i, h: x.steps == null ? 0 : Math.max(2, Math.round((x.steps / hMaxSteps) * 100)),
-    label: x.date.slice(5), steps: x.steps == null ? '—' : hnum(x.steps, 0),
+    label: x.date.slice(5), steps: x.steps == null ? '·' : hnum(x.steps, 0),
     last: i === hSeries.length - 1,
   }))
   const sevColor = (sev: number) => sev >= 3 ? 'var(--warn)' : sev === 2 ? 'var(--accent)' : 'var(--text-2)'
   const hSignals = (health?.coach?.signals || []).map((sg, i) => ({ key: i, text: sg.text, color: sevColor(sg.severity) }))
+
+  // ---- Today "glance" tiles (big, color-coded, one-look numbers) ----
+  const nextEv = todayEvents.find(e => e.ongoing) || todayEvents.find(e => !e.ended && e.timeLabel !== 'all-day') || null
+  const stepM = hMetricsAll.find(m => m.name === 'step_count')
+  const glance = {
+    next: nextEv ? { time: nextEv.timeLabel, title: nextEv.title, ongoing: !!nextEv.ongoing } : null,
+    remaining: todayEvents.filter(e => !e.ended).length,
+    due: dueTodayCount, overdue: overdueCount, open: live.reminders.length,
+    steps: stepM && stepM.latest != null ? Math.round(stepM.latest) : null,
+    steps7: stepM && stepM.d7 != null ? Math.round(stepM.d7) : null,
+    inbox,
+  }
   const hPatterns = health?.patterns || []
   const hDays = health?.days_stored || 0
   const hLatestDate = health?.latest?.date || null
 
   return {
     hOk, hCards, hBaselines, hBars, hSignals, hPatterns, hDays, hLatestDate, hMaxLabel: hnum(hMaxSteps, 0),
-    nav, reminderGroups, openCount, capturesAll, wikiDomains, topFocus,
+    nav, reminderGroups, openCount, capturesAll, wikiDomains, topFocus, doNext, glance,
     week, calList, calSelLabel, todayEvents, mostImportant, pulse, maintCards, doctorGroups,
     registry: live.registry, activity, jobsActive: s.jobs.length > 0, jobCount: s.jobs.length + ' running',
     syncing, syncLabel: syncing ? 'syncing…' : 'sync',

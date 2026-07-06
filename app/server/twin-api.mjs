@@ -26,9 +26,12 @@ const ENV = {
 
 function run(cmd, args, timeout = 30000) {
   return new Promise((res) => {
-    execFile(cmd, args, { cwd: REPO, env: ENV, timeout, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+    const child = execFile(cmd, args, { cwd: REPO, env: ENV, timeout, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
       res({ ok: !err, stdout: stdout || '', stderr: stderr || '', code: err?.code ?? 0 })
     })
+    // Close stdin right away so CLIs that read piped input (twin ask -> claude) don't
+    // stall ~3s waiting on it and print a "no stdin data received" warning into stdout.
+    child.stdin?.end()
   })
 }
 const twin = (...a) => run(TWIN, a)
