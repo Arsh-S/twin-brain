@@ -233,9 +233,11 @@ cmd_remind() { # Apple Reminders via EventKit (no app launch).
     rm|del|delete) shift; swift "$rem" delete "${1:?match}"; logline "remind rm | $1";;
     move)   shift; swift "$rem" move "${1:?match}" "${2:?list}"; logline "remind move | $1 -> $2";;
     list|lists)  swift "$rem" lists;;
+    search|find|grep) shift; swift "$rem" search "$@";;
     -h|--help)
       echo "usage: twin remind \"text\" [--due \"June 20, 2026 9:00 AM\"] [--list NAME]"
       echo "       twin remind done|edit|rm|move \"match\" [arg]"
+      echo "       twin remind search [\"query\"] [--list NAME] [--all] [--json]"
       echo "       twin remind list"
       ;;
     *)
@@ -773,6 +775,7 @@ twin - your second brain (system: twin, instance: <your vault>)
   twin scout [--deep|--daily]      proactive web discovery -> 'Worth your time' findings
   twin remind "text" [--due STR]   add an Apple Reminder (macOS) [--list NAME]
       twin remind done|edit|rm|move "match" [arg] / twin remind lists
+      twin remind search ["query"] [--list NAME] [--all] [--json]   search reminders
   twin event "title" --start WHEN  add an Apple Calendar event [--end ..] [--cal NAME] [--notes ..]
       twin event edit|rm "match" [flags] / twin event lists
   twin agenda                      briefing: calendar + reminders + priorities -> generated/

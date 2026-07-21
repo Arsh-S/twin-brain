@@ -115,6 +115,7 @@ twin lint                               # deep reconcile + health audit
 twin research 3                         # fill ~3 web-research gaps (soft target)
 twin scout                              # proactive web discovery -> "Worth your time"
 twin remind "call the dentist" --due "June 20, 2026 9:00 AM"
+twin remind search "invoice" --list Work   # search reminders (--all incl. done, --json)
 twin agenda                             # briefing to generated/ (calendar + reminders + priorities)
 twin health ingest | coach              # ingest Apple Health export, then coaching signals
 twin bar build                          # macOS menu bar app (quick capture, voice notes, ask)

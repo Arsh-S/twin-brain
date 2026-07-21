@@ -5,6 +5,7 @@
 //   swift twin-rem.swift done "match substring"
 //   swift twin-rem.swift edit "match substring" "new title"
 //   swift twin-rem.swift delete "match substring"
+//   swift twin-rem.swift search ["query"] [--list NAME] [--all] [--json]
 import EventKit
 import Foundation
 
@@ -201,6 +202,74 @@ case "done", "edit", "delete":
         let old = r.title ?? ""; r.title = args[3]; try store.save(r, commit: true); print("edited: \(old) -> \(args[3])")
     } else {
         let t = r.title ?? ""; try store.remove(r, commit: true); print("deleted: \(t)")
+    }
+
+case "search":
+    // read-only. `search "query"` scans titles + notes; `--list NAME` scopes to one list
+    // (case/whitespace tolerant, same matching as add/move); an empty query dumps the list.
+    var query = "", listFilter = "", includeDone = false, asJSON = false
+    var i = 2
+    while i < args.count {
+        switch args[i] {
+        case "--list": if i + 1 < args.count { listFilter = args[i + 1]; i += 1 }
+        case "--all", "--completed": includeDone = true
+        case "--json": asJSON = true
+        default: if query.isEmpty { query = args[i] }
+        }
+        i += 1
+    }
+    var cals = store.calendars(for: .reminder)
+    if !listFilter.isEmpty {
+        guard let c = findList(listFilter) else {
+            let known = cals.map { $0.title }.joined(separator: ", ")
+            FileHandle.standardError.write("no reminder list \"\(listFilter)\" (have: \(known))\n".data(using: .utf8)!)
+            exit(1)
+        }
+        cals = [c]
+    }
+    let ids = Set(cals.map { $0.calendarIdentifier })
+    // --all needs the per-calendar predicate (incomplete() can't see completed items)
+    let pool = includeDone ? allReminders(in: cals)
+                           : incomplete().filter { ids.contains($0.calendar.calendarIdentifier) }
+    let needle = norm(query)
+    var hits = needle.isEmpty ? pool : pool.filter {
+        norm($0.title ?? "").contains(needle) || norm($0.notes ?? "").contains(needle)
+    }
+    func dueDate(_ r: EKReminder) -> Date {
+        guard let dc = r.dueDateComponents, let d = Calendar.current.date(from: dc) else { return .distantFuture }
+        return d
+    }
+    // soonest due first, undated last, ties broken by title
+    hits.sort { a, b in
+        let da = dueDate(a), db = dueDate(b)
+        if da != db { return da < db }
+        return (a.title ?? "").localizedCaseInsensitiveCompare(b.title ?? "") == .orderedAscending
+    }
+    if asJSON {
+        let disp = DateFormatter(); disp.dateFormat = "MMM d"
+        let iso = DateFormatter(); iso.dateFormat = "yyyy-MM-dd"
+        var objs: [String] = []
+        for r in hits {
+            var due = "null", dueISO = "null"
+            if let dc = r.dueDateComponents, let d = Calendar.current.date(from: dc) {
+                due = jsonStr(disp.string(from: d)); dueISO = jsonStr(iso.string(from: d))
+            }
+            let notes = r.notes.map { jsonStr($0) } ?? "null"
+            objs.append("{\"title\":\(jsonStr(r.title ?? "(untitled)")),\"list\":\(jsonStr(r.calendar.title)),\"due\":\(due),\"dueISO\":\(dueISO),\"priority\":\(r.priority),\"done\":\(r.isCompleted),\"notes\":\(notes)}")
+        }
+        print("[\(objs.joined(separator: ","))]")
+        break
+    }
+    let df = DateFormatter(); df.dateFormat = "MMM d"
+    for r in hits {
+        var due = ""
+        if let dc = r.dueDateComponents, let d = Calendar.current.date(from: dc) { due = "  (due \(df.string(from: d)))" }
+        let mark = r.isCompleted ? "✓" : "-"
+        print("\(mark) \(r.title ?? "(untitled)")\(due)  [\(r.calendar.title)]")
+    }
+    if hits.isEmpty {
+        let scope = listFilter.isEmpty ? "" : " in \(cals.first?.title ?? listFilter)"
+        print(needle.isEmpty ? "(no reminders\(scope))" : "(no reminders matching \"\(query)\"\(scope))")
     }
 
 default:
