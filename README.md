@@ -8,10 +8,10 @@ A self-building second brain that compiles your work into memory, then runs your
 **briefings, calendar, tasks, health, and the web**, handled before you ask. Not a place you file
 things. An agent that lives your life with you.
 
-**All local.** Plain Markdown in a git repo you own, running on your Claude subscription. No database, no API keys, no servers to be down.
+**All local.** Plain Markdown in a git repo you own, running on Claude Code with an optional Codex fallback. No database, no API keys, no servers to be down.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-black.svg)](LICENSE)
-&nbsp;![Engine: Claude Code](https://img.shields.io/badge/engine-Claude%20Code-d97757)
+&nbsp;![Engine: Claude Code + Codex](https://img.shields.io/badge/engine-Claude%20Code%20%2B%20Codex-d97757)
 &nbsp;![Platform: macOS / Unix](https://img.shields.io/badge/platform-macOS%20%C2%B7%20Unix-8fb3d9)
 &nbsp;![Storage: Markdown + git](https://img.shields.io/badge/storage-Markdown%20%2B%20git-86ab7c)
 
@@ -69,7 +69,7 @@ write access to Apple Reminders and Calendar, and a scout that surfaces things w
 
 ## Quick start
 
-Requires [Claude Code](https://claude.com/product/claude-code), `git`, and `python3`. The web app and
+Requires [Claude Code](https://claude.com/product/claude-code), `git`, and `python3`. Install [Codex](https://openai.com/codex/) as well to use the built-in fallback. The web app and
 Life-OS features also want Node.js and, on macOS, the Xcode Command Line Tools (`swift`). macOS gets
 the full set; Linux runs the CLI, wiki, and web app and skips EventKit cleanly.
 
@@ -96,6 +96,8 @@ twin capture "a thought"                # drop into the inbox
 twin clip https://example.com/article   # web page -> clean markdown
 twin ingest                             # compile inbox + sessions into the wiki
 twin ask "what do I know about X?"       # cited answer from the wiki
+twin engine status                        # Claude first, Codex fallback by default
+twin engine fallback off                  # disable automatic fallback
 twin morning                            # 08:00 briefing: calendar + tasks + health + scout
 twin app                                # launch the web UI (http://localhost:5179)
 twin doctor                             # health check: deps, permissions, schedule, sync
@@ -162,8 +164,8 @@ capture --> raw-sources/ --> ingest (Claude) --> wiki/ --> ask / SessionStart re
 - `CLAUDE.md` the schema that makes the agent a disciplined maintainer.
 
 Scheduled jobs are **idempotent**: they stamp a last-run marker, skip if already run this day or
-week, and catch up exactly once if the Mac was off. The engine is the `claude` CLI you are already
-logged into, so it runs on your subscription with no metered billing. For a from-the-code
+week, and catch up exactly once if the Mac was off. The default engine order is the `claude` CLI,
+then Codex if Claude exits unsuccessfully. Configure it with `twin engine`. For a from-the-code
 walkthrough, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Privacy

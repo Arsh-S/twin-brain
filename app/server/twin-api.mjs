@@ -264,6 +264,14 @@ async function getConfig() {
   try { return { config: await readFile(join(REPO, 'config', 'twin.config.json'), 'utf8') } } catch { return { config: '{}' } }
 }
 
+async function getEngine() {
+  const r = await twin('engine', 'status')
+  const provider = /^engine:\s*(claude|codex)\b/m.exec(r.stdout)?.[1] || 'claude'
+  const fallback = /^fallback:\s*(claude|codex|off)\b/m.exec(r.stdout)?.[1] || 'off'
+  const source = /^source:\s*(.+)$/m.exec(r.stdout)?.[1] || 'config/twin.config.json'
+  return { ok: r.ok, provider, fallback: fallback === 'off' ? null : fallback, source, error: r.ok ? null : r.stderr.trim() }
+}
+
 async function getDoctor() {
   const r = await twin('doctor')
   // strip ANSI, split into "Group:\n  mark text" structure
@@ -323,6 +331,19 @@ async function postRegistry(b) {
   return { ok: true }
 }
 
+async function postEngine(b) {
+  if (b.fallback !== undefined) {
+    const fallback = String(b.fallback)
+    if (!['claude', 'codex', 'off'].includes(fallback)) return { ok: false, error: 'fallback must be claude, codex, or off' }
+    const r = await twin('engine', 'fallback', fallback)
+    return { ok: r.ok, fallback: fallback === 'off' ? null : fallback, error: r.ok ? null : r.stderr.trim() }
+  }
+  const provider = String(b.provider || '')
+  if (!['claude', 'codex'].includes(provider)) return { ok: false, error: 'provider must be claude or codex' }
+  const r = await twin('engine', provider)
+  return { ok: r.ok, provider, error: r.ok ? null : r.stderr.trim() }
+}
+
 const JOB_TIMEOUT = 300000 // 5 min for heavy headless-claude jobs
 async function postAsk(b) { const r = await twin('ask', String(b.q || '')); return { ok: r.ok, answer: (r.stdout || '').trim(), error: r.ok ? null : r.stderr.trim() } }
 async function postJob(name) {
@@ -354,6 +375,7 @@ export async function handle(req, res) {
         case 'health': return json(await getHealth())
         case 'registry': return json(await getRegistry())
         case 'config': return json(await getConfig())
+        case 'engine': return json(await getEngine())
         case 'doctor': return json(await getDoctor())
         case 'search': return json(await search(q('q', '')))
       }
@@ -364,6 +386,7 @@ export async function handle(req, res) {
         case 'reminder': return json(await postReminder(b))
         case 'priorities': return json(await setPriorities(b.priorities || ['', '', '']))
         case 'registry': return json(await postRegistry(b))
+        case 'engine': return json(await postEngine(b))
         case 'ask': return json(await postAsk(b))
         case 'job': return json(await postJob(q('name', '')))
       }

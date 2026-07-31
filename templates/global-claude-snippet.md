@@ -1,13 +1,17 @@
-<!-- twin: append this block to your ~/.claude/CLAUDE.md so every Claude Code session uses twin -->
+<!-- twin: append this block to ~/.claude/CLAUDE.md and ~/.codex/AGENTS.md -->
 
 ## twin - my second brain
 
 I run a personal second brain called **twin** at `~/twin`, driven by the `twin` CLI. It captures
-what I learn and build so any future session has continuity. It runs on my Claude subscription via
-the `twin` command (no API tokens).
+what I learn and build so any future session has continuity. It runs through Claude Code with an
+optional Codex fallback via the `twin` command (no API tokens).
 
 **Consult it.** Before substantial work, if the task plausibly relates to something I'd know, run
 `twin ask "<question>"` (or `twin search "<term>"`) to pull relevant context from the wiki.
+
+**Engine fallback:** Twin runs Claude Code first, then retries once through Codex when Claude exits
+unsuccessfully. Inspect or change the order with `twin engine status`, `twin engine claude|codex`,
+and `twin engine fallback claude|codex|off`.
 
 **Feed it (capture), with these rules:**
 - **Tracked vs private projects.** When working in a project directory, check status with

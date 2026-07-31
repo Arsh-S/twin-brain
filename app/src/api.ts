@@ -23,6 +23,7 @@ export interface Health {
 }
 
 export interface Weather { ok: boolean; tempF: number; hiF: number; loF: number; code: number; isDay: boolean; desc: string; label: string }
+export interface Engine { ok: boolean; provider: 'claude' | 'codex'; fallback: 'claude' | 'codex' | null; source: string; error?: string | null }
 
 // WMO weather-code to a natural lowercase phrase (for prose) + Title-case label (for the chip).
 function wmoDesc(code: number): string {
@@ -63,6 +64,7 @@ export const api = {
   health: () => getJSON<Health>('health'),
   registry: () => getJSON<{ registry: RegistryEntry[] }>('registry'),
   config: () => getJSON<{ config: string }>('config'),
+  engine: () => getJSON<Engine>('engine'),
   doctor: () => getJSON<{ groups: DoctorGroup[] }>('doctor'),
   calendar: (days = 7) => getJSON<{ ok: boolean; events: CalEvent[]; error?: string }>('calendar?days=' + days),
   search: (q: string) => getJSON<{ ok: boolean; output: string }>('search?q=' + encodeURIComponent(q)),
@@ -99,6 +101,8 @@ export const api = {
   listDelete: (list: string, target: string) => postJSON<{ ok: boolean; error?: string }>('reminder', { action: 'dellist', list, target }),
   setPriorities: (priorities: string[]) => postJSON<{ ok: boolean }>('priorities', { priorities }),
   setRegistry: (path: string, status: string, name?: string) => postJSON<{ ok: boolean }>('registry', { path, status, name }),
+  setEngine: (provider: 'claude' | 'codex') => postJSON<Engine>('engine', { provider }),
+  setEngineFallback: (fallback: 'claude' | 'codex' | 'off') => postJSON<Engine>('engine', { fallback }),
   ask: (q: string) => postJSON<{ ok: boolean; answer: string; error?: string }>('ask', { q }),
   job: (name: string) => postJSON<{ ok: boolean; output: string; error?: string }>('job?name=' + name, {}),
 }

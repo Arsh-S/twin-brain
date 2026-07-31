@@ -33,6 +33,7 @@ if [ -n "$missing" ]; then
   printf 'ERROR: install these required tools first, then re-run ./install.sh:%b\n' "$missing" >&2
   exit 1
 fi
+command -v codex >/dev/null 2>&1 || say "Optional: install Codex for Twin's automatic fallback (npm install -g @openai/codex@latest)"
 # Optional deps: warn, never block. twin degrades gracefully without them.
 opt_missing=""
 command -v npm     >/dev/null 2>&1 || opt_missing="$opt_missing npm(web-app),"
@@ -188,6 +189,12 @@ GLOBAL="$HOME/.claude/CLAUDE.md"
 if ! grep -q "twin - my second brain" "$GLOBAL" 2>/dev/null; then
   { echo; cat "$REPO/templates/global-claude-snippet.md"; } >> "$GLOBAL"
   say "Appended twin rules to ~/.claude/CLAUDE.md"
+fi
+GLOBAL_CODEX="$HOME/.codex/AGENTS.md"
+if ! grep -q "twin - my second brain" "$GLOBAL_CODEX" 2>/dev/null; then
+  mkdir -p "$(dirname "$GLOBAL_CODEX")"
+  { echo; cat "$REPO/templates/global-claude-snippet.md"; } >> "$GLOBAL_CODEX"
+  say "Appended twin rules to ~/.codex/AGENTS.md"
 fi
 
 # --- 5. scheduled jobs (macOS launchd) ---

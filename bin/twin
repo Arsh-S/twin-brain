@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# twin - personal second-brain CLI (Karpathy LLM-wiki pattern, Claude Code engine)
-# Runs entirely on the logged-in Claude Code (Max subscription). No API tokens.
+# twin - personal second-brain CLI (Karpathy LLM-wiki pattern)
+# Runs through the selected local coding agent. No API tokens.
 set -euo pipefail
 
 # --- resolve TWIN_DIR (follow symlink to the real script, fall back to ~/twin) ---
@@ -20,8 +20,10 @@ CONFIG="$TWIN_DIR/config"
 REPORTS="$TWIN_DIR/reports"
 LOG="$TWIN_DIR/log.md"
 REGISTRY="$CONFIG/projects.json"
+ENGINE_CONFIG="$CONFIG/twin.config.json"
 
 CLAUDE_BIN="${CLAUDE_BIN:-claude}"
+CODEX_BIN="${CODEX_BIN:-codex}"
 AGENT_TOOLS="Bash,Read,Write,Edit,Glob,Grep"
 RESEARCH_TOOLS="Bash,Read,Write,Edit,Glob,Grep,WebSearch,WebFetch"
 AGENDA_TOOLS="Bash,Read,Write,Edit,Glob,Grep,mcp__google-calendar__list-events,mcp__google-calendar__list-calendars,mcp__google-calendar__get-current-time,mcp__google-calendar__create-event"
@@ -39,7 +41,129 @@ rnd()     { printf "%04x" $((RANDOM % 65536)); }
 logline() { printf '\n## [%s] %s\n' "$(ts)" "$1" >> "$LOG"; }
 die()     { echo "twin: $*" >&2; exit 1; }
 
-# run a Claude Code agent headless, in the twin dir, using a skill prompt file
+# --- agent provider ---
+engine_from_config() {
+  python3 - "$ENGINE_CONFIG" <<'PY'
+import json,sys
+try:
+    config=json.load(open(sys.argv[1]))
+except Exception:
+    config={}
+engine=config.get("engine", "claude")
+if isinstance(engine, dict): engine=engine.get("active", "claude")
+if engine in ("claude-code", "claude-code-max"): engine="claude"
+print(engine)
+PY
+}
+
+active_engine() {
+  local engine="${TWIN_ENGINE:-$(engine_from_config)}"
+  case "$engine" in
+    claude|codex) printf '%s\n' "$engine";;
+    *) die "unknown engine '$engine' (use claude or codex)";;
+  esac
+}
+
+fallback_engine() {
+  python3 - "$ENGINE_CONFIG" "${TWIN_ENGINE:-}" "${TWIN_FALLBACK_ENGINE:-}" <<'PY'
+import json,sys
+path,primary_override,fallback_override=sys.argv[1:]
+try:
+    config=json.load(open(path))
+except Exception:
+    config={}
+engine=config.get("engine", "claude")
+if isinstance(engine, dict):
+    primary=engine.get("active", "claude")
+    fallback=engine.get("fallback", "codex" if primary == "claude" else "")
+else:
+    primary="claude" if engine in ("claude-code", "claude-code-max") else engine
+    fallback="codex" if primary == "claude" else ""
+if primary_override: primary=primary_override
+if fallback_override: fallback=fallback_override
+if fallback == "off": fallback=""
+if fallback and fallback not in ("claude", "codex"):
+    print("invalid:" + fallback)
+elif fallback == primary:
+    print("")
+else:
+    print(fallback)
+PY
+}
+
+set_engine() { # primary [fallback]
+  python3 - "$ENGINE_CONFIG" "$1" "${2:-}" <<'PY'
+import json,os,sys,tempfile
+path,provider,fallback=sys.argv[1:]
+try:
+    with open(path) as f: config=json.load(f)
+except Exception:
+    config={}
+old=config.get("engine", {})
+if not isinstance(old,dict): old={}
+if not fallback:
+    fallback=old.get("fallback", "codex" if provider == "claude" else "")
+if fallback == provider:
+    fallback="codex" if provider == "claude" else "claude"
+config["engine"]={"active": provider, "fallback": fallback}
+fd,tmp=tempfile.mkstemp(dir=os.path.dirname(path), prefix=".twin-config-", suffix=".json")
+try:
+    with os.fdopen(fd,"w") as f:
+        json.dump(config,f,indent=2)
+        f.write("\n")
+    os.replace(tmp,path)
+except:
+    os.unlink(tmp)
+    raise
+PY
+}
+
+cheap_model() {
+  case "$(active_engine)" in
+    claude) printf '%s\n' "$CHEAP_MODEL";;
+    codex)  printf '%s\n' "${TWIN_CODEX_CHEAP_MODEL:-}";;
+  esac
+}
+
+run_claude_agent() { # prompt model tools
+  local prompt="$1" model="$2" tools="$3"
+  local model_arg=()
+  [ -n "$model" ] && model_arg=(--model "$model")
+  ( cd "$TWIN_DIR" && "$CLAUDE_BIN" -p "$prompt" \
+      --allowedTools "$tools" \
+      ${model_arg[@]+"${model_arg[@]}"} \
+      --permission-mode bypassPermissions 2>&1 )
+}
+
+run_codex_agent() { # prompt model
+  local prompt="$1" model="$2"
+  local model_arg=()
+  [ -n "$model" ] && model_arg=(--model "$model")
+  prompt=$'Read CLAUDE.md and follow its project rules before working.\n\n'"$prompt"
+  ( cd "$TWIN_DIR" && "$CODEX_BIN" exec --sandbox workspace-write -c 'approval_policy="never"' \
+      ${model_arg[@]+"${model_arg[@]}"} "$prompt" 2>&1 )
+}
+
+run_provider() { # provider prompt model tools
+  local provider="$1" prompt="$2" model="$3" tools="$4"
+  case "$provider" in
+    claude) run_claude_agent "$prompt" "$model" "$tools";;
+    codex)  run_codex_agent "$prompt" "$model";;
+  esac
+}
+
+fallback_model() { # provider primary model
+  local provider="$1" primary="$2" model="$3"
+  if [ "$provider" = "codex" ] && [ "$primary" != "codex" ]; then
+    [ "$model" = "$ASK_MODEL" ] && { printf '%s\n' "${TWIN_CODEX_ASK_MODEL:-}"; return; }
+    [ "$model" = "$CHEAP_MODEL" ] && { printf '%s\n' "${TWIN_CODEX_CHEAP_MODEL:-}"; return; }
+    printf '%s\n' "${TWIN_CODEX_MODEL:-}"
+    return
+  fi
+  printf '%s\n' "$model"
+}
+
+# run the selected agent headlessly, in the twin dir, using a skill prompt file
 # run_agent <skill_file> [extra] [model] [tools]
 run_agent() {
   local skill_file="$1"
@@ -57,12 +181,27 @@ run_agent() {
 
 $extra"
   fi
-  local model_arg=()
-  [ -n "$model" ] && model_arg=(--model "$model")
-  ( cd "$TWIN_DIR" && "$CLAUDE_BIN" -p "$prompt" \
-      --allowedTools "$tools" \
-      ${model_arg[@]+"${model_arg[@]}"} \
-      --permission-mode acceptEdits 2>&1 )
+  local primary fallback output first_output status
+  primary="$(active_engine)"
+  fallback="$(fallback_engine)"
+  case "$fallback" in invalid:*) die "unknown fallback engine '${fallback#invalid:}' (use claude, codex, or off)";; esac
+  if output="$(run_provider "$primary" "$prompt" "$model" "$tools")"; then
+    printf '%s\n' "$output"
+    return 0
+  fi
+  status=$?; first_output="$output"
+  if [ -n "$fallback" ]; then
+    logline "agent fallback | $primary failed, retrying with $fallback"
+    echo "twin: $primary failed, retrying with $fallback" >&2
+    if output="$(run_provider "$fallback" "$prompt" "$(fallback_model "$fallback" "$primary" "$model")" "$tools")"; then
+      printf '%s\n' "$output"
+      return 0
+    fi
+    status=$?
+  fi
+  printf '%s\n' "$first_output" >&2
+  [ -z "$fallback" ] || printf '%s\n' "$output" >&2
+  return "$status"
 }
 
 # is the wiki dirty (uncommitted changes under wiki/)? used as a delta guard.
@@ -178,7 +317,8 @@ $pending"
 }
 
 cmd_ask() {
-  local model="$ASK_MODEL"
+  local model=""
+  [ "$(active_engine)" = "claude" ] && model="$ASK_MODEL" || model="${TWIN_CODEX_ASK_MODEL:-}"
   [ "${1:-}" = "--deep" ] && { model=""; shift; }   # --deep: use the default (opus) for hard synthesis
   [ $# -gt 0 ] || die "usage: twin ask [--deep] \"question\""
   run_agent "$SKILLS/ask.md" "Question: $*" "$model"
@@ -209,8 +349,9 @@ cmd_lint() {
 }
 
 cmd_tidy() { # cheap mechanical clean + sort (runs on the cheap model)
-  logline "tidy started ($CHEAP_MODEL)"
-  run_agent "$SKILLS/tidy.md" "Touch only what changed since the last commit (use git status/diff). Be fast and mechanical; no deep reasoning, no web." "$CHEAP_MODEL"
+  local model; model="$(cheap_model)"
+  logline "tidy started (${model:-account-default})"
+  run_agent "$SKILLS/tidy.md" "Touch only what changed since the last commit (use git status/diff). Be fast and mechanical; no deep reasoning, no web." "$model"
   logline "tidy finished"
 }
 
@@ -661,7 +802,16 @@ cmd_doctor() { # health check: deps, permissions, schedule, hooks, sync
   echo "twin doctor @ $TWIN_DIR"
   echo
   echo "Core"
-  command -v claude >/dev/null 2>&1 && printf "$ok claude CLI present ($(claude --version 2>/dev/null | head -1))\n" || printf "$bad claude CLI not found — twin's engine\n"
+  local engine; engine="$(active_engine)"
+  printf "    active engine: %s%s\n" "$engine" "${TWIN_ENGINE:+ (TWIN_ENGINE override)}"
+  command -v "$CLAUDE_BIN" >/dev/null 2>&1 && printf "$ok claude CLI present ($("$CLAUDE_BIN" --version 2>/dev/null | head -1))\n" || printf "$warn claude CLI not found\n"
+  if "$CODEX_BIN" --version >/dev/null 2>&1; then
+    printf "$ok codex CLI present ($($CODEX_BIN --version 2>/dev/null | head -1))\n"
+  elif [ "$engine" = "codex" ]; then
+    printf "$bad codex CLI unavailable (reinstall: npm install -g @openai/codex@latest)\n"
+  else
+    printf "$warn codex CLI unavailable (reinstall: npm install -g @openai/codex@latest)\n"
+  fi
   command -v twin   >/dev/null 2>&1 && printf "$ok twin on PATH ($(command -v twin))\n" || printf "$warn twin not on PATH (add $TWIN_DIR/bin)\n"
   [ -d "$WIKI" ] && printf "$ok vault structure ($(find "$WIKI" -name '*.md' 2>/dev/null | wc -l | tr -d ' ') wiki pages)\n" || printf "$bad vault missing wiki/\n"
   command -v python3 >/dev/null 2>&1 && printf "$ok python3\n" || printf "$bad python3 missing (registry/status)\n"
@@ -733,12 +883,53 @@ cmd_bar() { # menu bar app (macOS): build / manage TwinBar.app, a login-agent co
 
 cmd_status() {
   echo "twin @ $TWIN_DIR"
+  echo "  engine            : $(active_engine)"
   echo "  inbox unprocessed : $(find "$INBOX" -name '*.md' 2>/dev/null | wc -l | tr -d ' ')"
   echo "  chats unprocessed : $(find "$RAW/chats" -name '*.md' 2>/dev/null | wc -l | tr -d ' ')"
   echo "  wiki pages        : $(find "$WIKI" -name '*.md' 2>/dev/null | wc -l | tr -d ' ')"
   echo "  tracked projects  : $(python3 -c "import json;d=json.load(open('$REGISTRY'));print(sum(1 for v in d.values() if (v.get('status') if isinstance(v,dict) else v)=='tracked'))" 2>/dev/null || echo 0)"
   echo "  last log entries  :"
   grep "^## \[" "$LOG" 2>/dev/null | tail -3 | sed 's/^/    /' || true
+}
+
+cmd_engine() { # show or persist the selected coding-agent provider
+  local action="${1:-status}" current fallback
+  current="$(active_engine)"
+  fallback="$(fallback_engine)"
+  case "$fallback" in invalid:*) die "unknown fallback engine '${fallback#invalid:}' (use claude, codex, or off)";; esac
+  case "$action" in
+    status)
+      echo "engine: $current"
+      echo "fallback: ${fallback:-off}"
+      [ -n "${TWIN_ENGINE:-}" ] && echo "source: TWIN_ENGINE" || echo "source: config/twin.config.json"
+      ;;
+    auto)
+      set_engine claude codex
+      logline "engine changed | $current -> claude (fallback: codex)"
+      echo "engine: $current -> claude"
+      echo "fallback: codex"
+      ;;
+    fallback)
+      local next="${2:-status}"
+      case "$next" in
+        status) echo "fallback: ${fallback:-off}";;
+        claude|codex|off)
+          [ "$next" = "$current" ] && die "fallback engine must differ from the active engine"
+          set_engine "$current" "$next"
+          logline "engine fallback changed | ${fallback:-off} -> $next"
+          echo "fallback: ${fallback:-off} -> $next"
+          ;;
+        *) die "usage: twin engine fallback [claude|codex|off]";;
+      esac
+      ;;
+    claude|codex)
+      [ "$action" = "$current" ] && { echo "engine: $current (already active)"; return 0; }
+      set_engine "$action"
+      logline "engine changed | $current -> $action"
+      echo "engine: $current -> $action"
+      ;;
+    *) die "usage: twin engine [status|auto|claude|codex|fallback]";;
+  esac
 }
 
 cmd_health() { # Apple Health ingest/import/status (deterministic Python, no LLM)
@@ -765,8 +956,9 @@ twin - your second brain (system: twin, instance: <your vault>)
   twin capture --image PATH        capture an image; ingest reads it (vision)
   echo x | twin capture --stdin    capture from a pipe
       [--source LABEL] [--project NAME] [--ingest]
-  twin ingest [--all|PATH]         compile inbox sources into the wiki (Claude)
-  twin ask [--deep] "question"     query the wiki with citations (fast model; --deep=engine default)
+  twin engine [status|auto|claude|codex|fallback]  configure agent order (default: Claude, then Codex)
+  twin ingest [--all|PATH]         compile inbox sources into the wiki (selected engine)
+  twin ask [--deep] "question"     query the wiki with citations (selected engine)
   twin clip URL                    fetch a web page as clean markdown (defuddle)
   twin search "query"              keyword/semantic search the wiki
   twin lint                        deep health-check + reconcile + auto-clean (smart model)
@@ -822,6 +1014,7 @@ main() {
     sync)     cmd_sync "$@";;
     nightly)  cmd_nightly "$@";;
     weekly)   cmd_weekly "$@";;
+    engine)   cmd_engine "$@";;
     onboard)  cmd_onboard "$@";;
     doctor)   cmd_doctor "$@";;
     health)   cmd_health "$@";;

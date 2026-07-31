@@ -32,15 +32,15 @@ MOCs can sort them automatically.
 
 ## The engine
 
-The engine is the `claude` CLI you are already logged into, so twin runs on your Claude Code
-subscription with **no API keys and no metered billing**. The CLI never talks to an API directly.
+Twin defaults to the `claude` CLI, then retries once through Codex if Claude exits unsuccessfully.
+The order is persisted in `config/twin.config.json` and can be changed with `twin engine`.
+The CLI never talks to an API directly.
 
-Each reasoning operation is a headless agent run: `bin/twin` reads a prompt from `skills/<op>.md`,
-appends a short "this run" instruction, and calls
-`claude -p <prompt> --allowedTools <tools> --permission-mode acceptEdits` from inside the vault.
-The tool allow-list is scoped per operation (for example, research adds `WebSearch`/`WebFetch`,
-agenda adds the calendar MCP tools). Mechanical work (`tidy`) runs on a cheap model
-(`TWIN_CHEAP_MODEL`, default haiku); reasoning runs on the smart model.
+Each reasoning operation is a headless agent run: `bin/twin` reads a prompt from `skills/<op>.md`
+and appends a short "this run" instruction. Claude runs with its explicit tool allow-list and
+`--permission-mode bypassPermissions`; Codex runs with `workspace-write` and approval policy
+`never`. Mechanical work uses provider-specific optional model overrides, and the fallback never
+reuses a Claude-only model name.
 
 ## CLI surface
 

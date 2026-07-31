@@ -3,7 +3,7 @@ import type { ChangeEvent, DragEvent, ReactNode } from 'react'
 import { css } from './css'
 import { applyTheme } from './theme'
 import { api } from './api'
-import type { Activity, CalEvent, Capture, DoctorGroup, Finding, Health, RegistryEntry, Reminder, Today, Weather, WikiPage, WikiTreeDomain } from './api'
+import type { Activity, CalEvent, Capture, DoctorGroup, Engine, Finding, Health, RegistryEntry, Reminder, Today, Weather, WikiPage, WikiTreeDomain } from './api'
 import type { Direction, Mode, Screen } from './types'
 import { Loading, MarkText, Spinner } from './ui'
 import {
@@ -114,6 +114,7 @@ interface Live {
   page: WikiPage | null
   registry: RegistryEntry[]
   config: string
+  engine: Engine
   doctor: DoctorGroup[]
   calOk: boolean
   calEvents: CalEvent[]
@@ -126,7 +127,7 @@ const EMPTY_LIVE: Live = {
   loading: true,
   status: { inbox: 0, chats: 0, pages: 0, tracked: 0 },
   captures: [], reminders: [], lists: [], activity: [], wikiTree: [], page: null,
-  registry: [], config: '{}', doctor: [], calOk: false, calEvents: [], today: null, health: null, weather: null,
+  registry: [], config: '{}', engine: { ok: true, provider: 'claude', fallback: 'codex', source: 'config/twin.config.json' }, doctor: [], calOk: false, calEvents: [], today: null, health: null, weather: null,
 }
 
 function loadPrefs(): { mode: Mode; direction: Direction; accent: string; screen: Screen } {
@@ -266,7 +267,7 @@ export default function App() {
   useEffect(() => {
     let alive = true
     ;(async () => {
-      const [status, caps, rems, lst, act, tree, prof, reg, cfg, doc, cal, tday, hlth] = await Promise.all([
+      const [status, caps, rems, lst, act, tree, prof, reg, cfg, eng, doc, cal, tday, hlth] = await Promise.all([
         api.status().catch(() => EMPTY_LIVE.status),
         api.captures().catch(() => ({ captures: [] })),
         api.reminders().catch(() => ({ ok: false, reminders: [] as Reminder[] })),
@@ -276,6 +277,7 @@ export default function App() {
         api.profile().catch(() => ({ priorities: ['', '', ''] })),
         api.registry().catch(() => ({ registry: [] })),
         api.config().catch(() => ({ config: '{}' })),
+        api.engine().catch(() => EMPTY_LIVE.engine),
         api.doctor().catch(() => ({ groups: [] })),
         api.calendar(7).catch(() => ({ ok: false, events: [] as CalEvent[] })),
         api.today().catch(() => null as Today | null),
@@ -289,7 +291,7 @@ export default function App() {
       if (!first) first = tree.domains.flatMap(d => d.pages)[0]?.name ?? null
       setLive({
         loading: false, status, captures: caps.captures, reminders: rems.reminders || [], lists: lst.lists || [], activity: act.activity,
-        wikiTree: tree.domains, page: null, registry: reg.registry, config: cfg.config, doctor: doc.groups,
+        wikiTree: tree.domains, page: null, registry: reg.registry, config: cfg.config, engine: eng, doctor: doc.groups,
         calOk: cal.ok, calEvents: cal.events || [], today: tday, health: hlth, weather: null,
       })
       const defaultList = (lst.lists || []).find(l => l !== 'Reminders') || (lst.lists || [])[0] || ''
@@ -366,12 +368,30 @@ export default function App() {
     const q = (override ?? s.askDraft).trim()
     if (!q || s.askBusy) return
     update(p => ({ askThread: [...p.askThread, { role: 'user', text: q }], askDraft: '', askBusy: true }))
-    runJob('ask', 'reading your wiki on the local Max engine…', async () => {
+    runJob('ask', `reading your wiki with ${live.engine.provider}…`, async () => {
       const r = await api.ask(q)
       const text = (r.ok && r.answer) ? r.answer : ('Could not answer: ' + (r.error || 'no output'))
       update(p => ({ askBusy: false, askThread: [...p.askThread, { role: 'assistant', text }] }))
     }).catch(() => update(p => ({ askBusy: false, askThread: [...p.askThread, { role: 'assistant', text: 'Ask failed (engine error).' }] })))
-  }, [s.askDraft, s.askBusy, update, runJob])
+  }, [s.askDraft, s.askBusy, update, runJob, live.engine.provider])
+
+  const setEngine = useCallback(async (provider: 'claude' | 'codex') => {
+    if (provider === live.engine.provider) return
+    const r = await api.setEngine(provider)
+    if (r.ok) {
+      const [engine, config] = await Promise.all([api.engine(), api.config()])
+      mergeLive({ engine, config: config.config })
+    }
+  }, [live.engine.provider, mergeLive])
+
+  const setEngineFallback = useCallback(async (fallback: 'claude' | 'codex' | 'off') => {
+    if ((fallback === 'off' ? null : fallback) === live.engine.fallback) return
+    const r = await api.setEngineFallback(fallback)
+    if (r.ok) {
+      const [engine, config] = await Promise.all([api.engine(), api.config()])
+      mergeLive({ engine, config: config.config })
+    }
+  }, [live.engine.fallback, mergeLive])
 
   // ---- reminders (real Apple Reminders) ----
   const addReminder = useCallback(async () => {
@@ -580,7 +600,7 @@ export default function App() {
             <div style={css('width:30px;height:30px;border-radius:9px;background:var(--accent-weak);border:1px solid var(--border);display:grid;place-items:center;font-family:var(--font-display);color:var(--accent);font-size:16px')}>Y</div>
             <div style={css('line-height:1.25')}>
               <div style={css('font-size:12.5px;font-weight:600')}>You</div>
-              <div style={css('font-size:10px;color:var(--text-3);font-family:var(--font-mono)')}>claude-code-max</div>
+              <div style={css('font-size:10px;color:var(--text-3);font-family:var(--font-mono)')}>{live.engine.provider}</div>
             </div>
           </div>
         </div>
@@ -1174,6 +1194,18 @@ export default function App() {
                   </div>
 
                   <div style={css('display:flex;flex-direction:column;gap:16px')}>
+                    <div style={css('background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);padding:16px 18px')}>
+                      <div style={css('font-family:var(--font-mono);font-size:10.5px;letter-spacing:.16em;text-transform:uppercase;color:var(--text-3);margin-bottom:8px')}>Agent engine</div>
+                      <div style={css('font-size:12px;color:var(--text-3);margin-bottom:11px')}>Applies to Ask, maintenance, and scheduled Twin jobs. Claude runs first, then the chosen fallback retries once if it exits unsuccessfully.</div>
+                      <div style={css('display:flex;background:var(--surface-2);border:1px solid var(--border);border-radius:100px;padding:2px;width:max-content')}>
+                        {(['claude', 'codex'] as const).map(provider => <button key={provider} onClick={() => setEngine(provider)} style={css(miniSeg(live.engine.provider === provider))}>{provider}</button>)}
+                      </div>
+                      <div style={css('font-size:11px;color:var(--text-3);margin:11px 0 6px;font-family:var(--font-mono)')}>fallback after failure</div>
+                      <div style={css('display:flex;background:var(--surface-2);border:1px solid var(--border);border-radius:100px;padding:2px;width:max-content')}>
+                        {(['claude', 'codex', 'off'] as const).map(fallback => <button key={fallback} disabled={fallback === live.engine.provider} onClick={() => setEngineFallback(fallback)} style={css(`${miniSeg(live.engine.fallback === (fallback === 'off' ? null : fallback))}${fallback === live.engine.provider ? 'opacity:.45;cursor:not-allowed' : ''}`)}>{fallback}</button>)}
+                      </div>
+                      {!live.engine.ok && <div style={css('font-size:11.5px;color:var(--warn);margin-top:9px')}>{live.engine.error || 'Selected engine is unavailable.'}</div>}
+                    </div>
                     <div style={css('background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);padding:16px 18px')}>
                       <div style={css('display:flex;align-items:center;justify-content:space-between;margin-bottom:11px')}>
                         <div style={css('font-family:var(--font-mono);font-size:10.5px;letter-spacing:.16em;text-transform:uppercase;color:var(--text-3)')}>Project registry</div>

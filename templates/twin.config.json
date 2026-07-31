@@ -1,7 +1,7 @@
 {
   "name": "twin",
   "system": "twin",
-  "engine": "claude-code",
+  "engine": { "active": "claude", "fallback": "codex" },
   "schedule": {
     "nightly": "02:30  (ingest + conditional tidy + sync; once/day, catches up on wake/login)",
     "weekly": "Sun 03:00  (ingest + lint + research + tidy + sync; once/ISO-week, same catch-up)"

@@ -1,8 +1,8 @@
 # twin - schema & operating rules
 
 **twin** is a personal second brain: a persistent, interlinked markdown wiki that an LLM builds
-and maintains. The engine is Claude Code (runs on your Claude subscription, no API tokens, no
-external database).
+and maintains. Its engine can be switched between Claude Code and Codex through `twin engine`
+(no API tokens, no external database).
 
 > Obsidian is the IDE. The LLM is the programmer. The wiki is the codebase.
 > You (the agent) write the wiki. The user curates sources and asks questions.
@@ -41,6 +41,12 @@ This keeps history auditable and lets you revise the synthesis without losing ho
 - **tidy** - cheap mechanical pass: frontmatter, index, link fixes, sort pages into MOCs.
 - **lint** - deep pass: reconcile contradictions (bi-temporal), health audit, flag destructive items.
 - **research [N]** - capped web gap-fill: fills at most N flagged gaps, cited.
+
+### Agent engine fallback
+
+Twin defaults to Claude Code first, then retries once through Codex if Claude exits
+unsuccessfully. Use `twin engine status` to inspect the order, `twin engine claude|codex` to
+choose the first provider, and `twin engine fallback claude|codex|off` to change the retry.
 
 ### Cadence & token budget
 - **nightly**: ingest + tidy (only if something changed) + sync. Near-zero cost on quiet days.
