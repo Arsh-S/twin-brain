@@ -24,6 +24,7 @@ run engine auto >/dev/null
 TWIN_ASK_MODEL=sonnet run ask 'test claude prompt'
 grep -q -- 'claude -p' "$TMP/engine.log"
 grep -q -- '--permission-mode bypassPermissions' "$TMP/engine.log"
+grep -q -- '--allowedTools Read,Glob,Grep --model sonnet --strict-mcp-config --tools Read,Glob,Grep' "$TMP/engine.log"
 FAIL_CLAUDE=1 run ask 'test automatic fallback'
 grep -q -- 'codex exec --sandbox workspace-write -c approval_policy="never"' "$TMP/engine.log"
 run engine fallback off | grep -qx 'fallback: codex -> off'

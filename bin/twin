@@ -25,6 +25,7 @@ ENGINE_CONFIG="$CONFIG/twin.config.json"
 CLAUDE_BIN="${CLAUDE_BIN:-claude}"
 CODEX_BIN="${CODEX_BIN:-codex}"
 AGENT_TOOLS="Bash,Read,Write,Edit,Glob,Grep"
+ASK_TOOLS="Read,Glob,Grep"   # ask is read-only: no shell, so no ssh / slow recursive grep / side quests
 RESEARCH_TOOLS="Bash,Read,Write,Edit,Glob,Grep,WebSearch,WebFetch"
 AGENDA_TOOLS="Bash,Read,Write,Edit,Glob,Grep,mcp__google-calendar__list-events,mcp__google-calendar__list-calendars,mcp__google-calendar__get-current-time,mcp__google-calendar__create-event"
 SCOUT_TOOLS="Bash,Read,Write,Edit,Glob,Grep,WebSearch,WebFetch"   # discovery scout: web + local, no MCP calendar writes
@@ -129,10 +130,16 @@ run_claude_agent() { # prompt model tools
   local prompt="$1" model="$2" tools="$3"
   local model_arg=()
   [ -n "$model" ] && model_arg=(--model "$model")
+  # runs that need no MCP tools skip loading the user's MCP servers (hundreds of tool schemas)
+  local mcp_arg=()
+  [[ "$tools" == *mcp__* ]] || mcp_arg=(--strict-mcp-config)
+  # without Bash in the list, hard-limit the built-in tools to exactly what was allowed
+  [[ ",$tools," == *,Bash,* ]] || mcp_arg+=(--tools "$tools")
   ( cd "$TWIN_DIR" && "$CLAUDE_BIN" -p "$prompt" \
       --allowedTools "$tools" \
       ${model_arg[@]+"${model_arg[@]}"} \
-      --permission-mode bypassPermissions 2>&1 )
+      ${mcp_arg[@]+"${mcp_arg[@]}"} \
+      --permission-mode bypassPermissions </dev/null 2>&1 )
 }
 
 run_codex_agent() { # prompt model
@@ -321,7 +328,23 @@ cmd_ask() {
   [ "$(active_engine)" = "claude" ] && model="$ASK_MODEL" || model="${TWIN_CODEX_ASK_MODEL:-}"
   [ "${1:-}" = "--deep" ] && { model=""; shift; }   # --deep: use the default (opus) for hard synthesis
   [ $# -gt 0 ] || die "usage: twin ask [--deep] \"question\""
-  run_agent "$SKILLS/ask.md" "Question: $*" "$model"
+  # pre-run the searches in bash so the agent starts with candidate files instead of spending
+  # turns (and, with a careless recursive grep over large raw transcript dumps, minutes) finding them.
+  local hits="" files="" term
+  hits="$(cmd_search "$*" 2>/dev/null | head -60 || true)"
+  if command -v rg >/dev/null 2>&1; then
+    for term in $(printf '%s\n' "$*" | tr -cs '[:alnum:]_-' '\n' | awk 'length>=4' | sort -u | head -6); do
+      files+="$(cd "$TWIN_DIR" && rg -ic --sortr modified "$term" wiki raw-sources 2>/dev/null | head -12 || true)"$'\n'
+    done
+  fi
+  run_agent "$SKILLS/ask.md" "Twin dir: $TWIN_DIR
+Question: $*
+
+## Pre-computed search (from \`twin search\`)
+${hits:-(no hits)}
+
+## Files mentioning question terms (rg, path:count, newest first)
+${files:-(none)}" "$model" "$ASK_TOOLS"
 }
 
 cmd_clip() { # fetch a web page as clean markdown (defuddle) into the inbox
